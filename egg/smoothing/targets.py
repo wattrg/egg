@@ -19,6 +19,11 @@ from typing import Callable
 
 import numpy as np
 
+from egg.topology.block_topology import (
+    boundary_layer_spec_for,
+    iter_boundary_layer_specs,
+)
+
 __all__ = [
     "IdentityTarget",
     "AnisotropicTarget",
@@ -591,11 +596,9 @@ def build_topology_target(
     block_names = list(topology.block_specs.keys())
     per_block: dict[int, BoundaryLayerTarget] = {}
     for assoc in topology.associations:
-        spec = specs.get(id(assoc.entity))
-        if spec is None:
-            continue
         face = assoc.face
-        if spec.get("blocks") is not None and face.block_name not in spec["blocks"]:
+        spec = boundary_layer_spec_for(specs, assoc.entity, face.block_name)
+        if spec is None:
             continue
         bi = block_names.index(face.block_name)
         s_t = spec["tangential_spacing"]
@@ -658,7 +661,8 @@ def build_topology_target(
         }
         relax_ids |= {
             id(getattr(e, "entity", e))
-            for spec in specs.values()
+            for value in specs.values()
+            for spec in iter_boundary_layer_specs(value)
             for e in spec.get("relax_orthogonality", ())
         }
     # TODO(3D): relax_orthogonality is 2D-only. In 3D the oblique boundary is

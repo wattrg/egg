@@ -1542,11 +1542,12 @@ def resample_block(
 def cluster_spacings(topo: ControlTopology, specs_by_entity: dict) -> dict:
     """Per-block per-axis clustered node parameters for boundary-layer specs.
 
-    ``specs_by_entity`` maps entity id -> spec dict with ``first_height`` /
-    ``growth``. For every wall face whose entity carries a spec, the face's
-    NORMAL axis gets a geometric-law parameter distribution toward the wall.
-    The normalized first spacing is spec-global (first_height over the MEAN
-    column length across every face on that entity), so blocks sharing a
+    ``specs_by_entity`` maps entity id -> spec dict (or list of block-restricted
+    spec dicts) with ``first_height`` / ``growth``. For every wall face whose
+    entity carries a spec, the face's NORMAL axis gets a geometric-law
+    parameter distribution toward the wall. The normalized first spacing is
+    spec-global (first_height over the MEAN column length across every face
+    that spec covers), so blocks sharing a
     clustered axis through a seam sample it identically — per-block spacings
     would break watertightness on seam faces that carry the clustered axis.
 
@@ -1554,33 +1555,33 @@ def cluster_spacings(topo: ControlTopology, specs_by_entity: dict) -> dict:
     one clustered axis (ready for :func:`resample_block`).
     """
     from egg.smoothing.respace import _solve_stretch_ratio
+    from egg.topology.block_topology import boundary_layer_spec_for
 
     grid = topo.grid
     d = topo.d
     block_names = list(grid.topology.block_specs.keys())
 
-    def _in_scope(spec, bi):
-        blocks = spec.get("blocks")
-        return blocks is None or block_names[bi] in blocks
+    def _spec(ent, bi):
+        return boundary_layer_spec_for(specs_by_entity, ent, block_names[bi])
 
-    # Mean column length per entity (over the faces its spec covers).
+    # Mean column length per spec (over the faces it covers).
     col_len: dict[int, list[float]] = {}
     for (bi, axis, _side), ent in topo.wall_faces.items():
-        spec = specs_by_entity.get(id(ent))
-        if spec is None or not _in_scope(spec, bi):
+        spec = _spec(ent, bi)
+        if spec is None:
             continue
         X = np.asarray(grid.blocks[bi].nodes, dtype=float)
         lengths = np.linalg.norm(np.diff(X, axis=axis), axis=-1).sum(axis=axis)
-        col_len.setdefault(id(ent), []).extend(np.ravel(lengths).tolist())
+        col_len.setdefault(id(spec), []).extend(np.ravel(lengths).tolist())
 
     out: dict[int, list] = {}
     ent_groups: dict[int, list] = {}
     for (bi, axis, side), ent in topo.wall_faces.items():
-        spec = specs_by_entity.get(id(ent))
-        if spec is None or not _in_scope(spec, bi):
+        spec = _spec(ent, bi)
+        if spec is None:
             continue
         n_cells = int(grid.blocks[bi].logical_shape[axis]) - 1
-        mean_len = float(np.mean(col_len[id(ent)]))
+        mean_len = float(np.mean(col_len[id(spec)]))
         s0 = float(spec["first_height"]) / mean_len
         # Ratio that makes the geometric sum fill [0, 1] exactly (the
         # requested growth shapes the law; the solve pins the total). The
@@ -1604,10 +1605,10 @@ def cluster_spacings(topo: ControlTopology, specs_by_entity: dict) -> dict:
         params[0], params[-1] = 0.0, 1.0
         spacing = out.setdefault(bi, [None] * d)
         spacing[axis] = params
-        ent_slot = ent_groups.setdefault(id(ent), [])
+        ent_slot = ent_groups.setdefault(id(spec), [])
         ent_slot.append((bi, axis, side))
     # Blocks sharing a clustered axis through a seam must sample it
-    # identically (watertightness): average the mapped parameters per entity
+    # identically (watertightness): average the mapped parameters per spec
     # (orientation-normalized), then reassign.
     for eid, faces in ent_groups.items():
         if len(faces) < 2:

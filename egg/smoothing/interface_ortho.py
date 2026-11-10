@@ -43,6 +43,8 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
+from egg.topology.block_topology import boundary_layer_spec_for
+
 __all__ = ["InterfaceSamples", "interface_ortho_samples"]
 
 
@@ -314,11 +316,9 @@ def interface_ortho_samples(
         pin_set = {int(x) for x in np.asarray(pinned).ravel()}
         specs = getattr(topo, "boundary_layer_specs", {})
         for assoc in topo.associations:
-            spec = specs.get(id(assoc.entity))
-            if spec is None or int(spec.get("n_fixed", 0) or 0) <= 0:
-                continue
             face = assoc.face
-            if spec.get("blocks") is not None and face.block_name not in spec["blocks"]:
+            spec = boundary_layer_spec_for(specs, assoc.entity, face.block_name)
+            if spec is None or int(spec.get("n_fixed", 0) or 0) <= 0:
                 continue
             bi = block_names.index(face.block_name)
             m = _oriented_map(np.asarray(grid.block_dof_maps[bi]), face.axis, face.side)

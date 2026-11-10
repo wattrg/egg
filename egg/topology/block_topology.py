@@ -27,6 +27,8 @@ from egg.errors import EggValidationError
 
 __all__ = [
     "DOMAINS",
+    "boundary_layer_spec_for",
+    "iter_boundary_layer_specs",
     "Corner",
     "BlockSpec",
     "FaceSpec",
@@ -44,6 +46,38 @@ __all__ = [
 #: mixes both is a conjugate (fluid + solid) grid whose cross-domain interfaces
 #: stay node-conforming and are split per domain only at export time.
 DOMAINS: tuple[str, ...] = ("fluid", "solid")
+
+
+def iter_boundary_layer_specs(value) -> list[dict]:
+    """The spec dicts stored for one entity in ``boundary_layer_specs``.
+
+    A value is a single spec dict (the common case) or, when one entity
+    carries several block-restricted specs — e.g. different clustering on
+    each side of an internal interface such as a fluid/solid wall — a list
+    of them (see :meth:`TopologyBuilder.set_boundary_layer`).
+    """
+    if value is None:
+        return []
+    return list(value) if isinstance(value, (list, tuple)) else [value]
+
+
+def boundary_layer_spec_for(specs: dict, entity, block_name: str) -> dict | None:
+    """The boundary-layer spec governing ``block_name``'s face on ``entity``.
+
+    ``specs`` is a topology's ``boundary_layer_specs`` (entity id -> spec or
+    list of specs). A spec whose ``blocks`` names this block wins over an
+    unrestricted (``blocks=None``) one; among restricted specs the last
+    declared wins. Returns ``None`` when no spec covers the face.
+    """
+    fallback = None
+    for spec in reversed(iter_boundary_layer_specs(specs.get(id(entity)))):
+        blocks = spec.get("blocks")
+        if blocks is None:
+            if fallback is None:
+                fallback = spec
+        elif block_name in blocks:
+            return spec
+    return fallback
 
 
 class ParallelWalkWarning(UserWarning):

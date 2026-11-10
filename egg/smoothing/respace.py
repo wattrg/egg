@@ -29,6 +29,7 @@ from __future__ import annotations
 import numpy as np
 
 from egg.projection.associate import build_dof_constraints
+from egg.topology.block_topology import boundary_layer_spec_for
 
 from .targets import _neighbour_across
 
@@ -276,11 +277,9 @@ def _wall_columns(grid, topology):
     """
     specs = getattr(topology, "boundary_layer_specs", {})
     for assoc in topology.associations:
-        spec = specs.get(id(assoc.entity))
-        if spec is None:
-            continue
         face = assoc.face
-        if spec.get("blocks") is not None and face.block_name not in spec["blocks"]:
+        spec = boundary_layer_spec_for(specs, assoc.entity, face.block_name)
+        if spec is None:
             continue
         dm = _oriented_dof_lines(grid, topology, face.block_name, face.axis, face.side)
         yield assoc, spec, dm.reshape(dm.shape[0], -1)
@@ -615,11 +614,9 @@ def enforce_boundary_layer_spacing(
 
     ortho_done: set = set()
     for assoc in topology.associations:
-        spec = specs.get(id(assoc.entity))
-        if spec is None:
-            continue
         face = assoc.face
-        if spec.get("blocks") is not None and face.block_name not in spec["blocks"]:
+        spec = boundary_layer_spec_for(specs, assoc.entity, face.block_name)
+        if spec is None:
             continue
         dm = _oriented_dof_lines(grid, topology, face.block_name, face.axis, face.side)
         flat = dm.reshape(dm.shape[0], -1)

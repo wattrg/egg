@@ -24,6 +24,7 @@ from .block_topology import (
     Corner,
     FaceSpec,
     InterfaceConnection,
+    iter_boundary_layer_specs,
 )
 from .faces import FACE_NAMES, Face, as_face, is_face
 
@@ -586,7 +587,19 @@ class TopologyBuilder:
             clustering applies to every face associated with ``entity`` —
             on an internal interface (associated from both flanking
             strips) that means both sides; name the blocks of one side to
-            cluster only there.
+            cluster only there. Calls naming ``blocks`` accumulate, so each
+            side of an interface (e.g. the fluid and solid sides of a
+            conjugate wall) can carry its own clustering::
+
+                b.set_boundary_layer(wall, first_height=1e-6, growth=1.2,
+                                     blocks=fluid_blocks)
+                b.set_boundary_layer(wall, first_height=1e-4, growth=1.1,
+                                     blocks=solid_blocks)
+
+            A later restricted call takes its blocks over from earlier
+            ones; an unrestricted call (``blocks=None``) replaces every
+            spec on the entity, or, if made first, remains the fallback for
+            faces no restricted spec names.
         """
         if isinstance(entity, Edge):
             entity = entity.entity
@@ -617,7 +630,9 @@ class TopologyBuilder:
                 stacklevel=2,
             )
             self._relax_orthogonality.extend(relax_orthogonality)
-        self._boundary_layer_specs[id(entity)] = dict(
+        if isinstance(blocks, str):
+            blocks = (blocks,)
+        spec = dict(
             first_height=first_height,
             growth=growth,
             n_layers=n_layers,
@@ -627,7 +642,26 @@ class TopologyBuilder:
             relax_orthogonality=(),
             blocks=tuple(blocks) if blocks is not None else None,
         )
-        self._bl_entities[id(entity)] = entity
+        key = id(entity)
+        if spec["blocks"] is None:
+            # Unrestricted: replaces every earlier spec on this entity.
+            self._boundary_layer_specs[key] = spec
+        else:
+            # Restricted: coexists with earlier specs, taking these blocks
+            # over from them (an unrestricted spec stays as the fallback for
+            # the remaining faces).
+            claimed = set(spec["blocks"])
+            kept = []
+            for old in iter_boundary_layer_specs(self._boundary_layer_specs.get(key)):
+                if old["blocks"] is None:
+                    kept.append(old)
+                    continue
+                rest = tuple(b for b in old["blocks"] if b not in claimed)
+                if rest:
+                    kept.append(dict(old, blocks=rest))
+            kept.append(spec)
+            self._boundary_layer_specs[key] = kept[0] if len(kept) == 1 else kept
+        self._bl_entities[key] = entity
         return self
 
     def relax_orthogonality(self, *boundaries: Any) -> "TopologyBuilder":
@@ -882,6 +916,16 @@ class TopologyBuilder:
         builder method stays the override.
         """
         specs = dict(self._boundary_layer_specs)
+        for value in specs.values():
+            for spec in iter_boundary_layer_specs(value):
+                unknown = [
+                    b for b in spec.get("blocks") or () if b not in self._block_specs
+                ]
+                if unknown:
+                    raise ValueError(
+                        f"set_boundary_layer() blocks= references unknown "
+                        f"block(s) {unknown}"
+                    )
         carried_relax: list = []
         by_name: dict[str, Any] = {}
         for assoc in associations:
