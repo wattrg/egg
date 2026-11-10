@@ -119,6 +119,16 @@ def test_run_control_requires_wire():
         sess.run_control(1)
 
 
+def test_small_absolute_gradient_does_not_imply_convergence():
+    grid = _make_wavy_grid(n=9)
+    sess, *_ = _make_control_session(grid, (5, 5))
+
+    report = sess.run_control(5, grad_tol=1e100)
+
+    assert report["iters"] == 5
+    assert not report["converged"]
+
+
 def test_parity_with_numpy_reference():
     from tests.real_tol import real_tol
 

@@ -688,7 +688,10 @@ def _establish_objective(
     if target is None:
         specs = getattr(s.grid.topology, "boundary_layer_specs", {})
         if cluster and specs:
-            from .smoothing.targets import build_topology_target
+            from .smoothing.targets import (
+                DeclusterSingularities,
+                build_topology_target,
+            )
 
             target = build_topology_target(
                 s.grid.topology,
@@ -697,6 +700,8 @@ def _establish_objective(
                 blend_neighbours=blend,
                 interior_spacing=interior,
             )
+            if getattr(s.grid.topology, "singularities", ()):
+                target = DeclusterSingularities(target, s.grid)
         elif metric == "shape_size":
             from .smoothing.targets import mean_size_target
 
@@ -1297,8 +1302,7 @@ class ControlPointSmoother(Stage):
         from .smoothing.control_backend import run_control_topo
 
         if warm:
-            # Polish the loaded net in place (the chunk loop self-limits from a
-            # near-optimal start).
+            # Polish the loaded net in place for the configured iteration budget.
             assert s.control_net is not None  # implied by warm
             ctrl_topo = s.control_net
         else:
@@ -1341,20 +1345,14 @@ class ControlPointSmoother(Stage):
         # frame but not across rebuilds; on hard configs the loop can ratchet
         # (b re-extension injecting energy each frame). Track the best valid
         # chunk state (q, b, X) and restore it if the loop drifted past it.
-        # Stall exit: two consecutive chunks without a meaningful energy
-        # improvement end the phase (covers the ratchet and a flat optimum,
-        # where the GN gradient never reaches tolerance but chunks stop buying
-        # anything; the reduction-order energy noise sits in the 4th-5th digit,
-        # hence the relative margin).
         best = None
-        stalled_chunks = 0
         while done_outer < self.max_outer:
             k = min(chunk_n, self.max_outer - done_outer)
             ctrl_topo, ctrl_rep = run_control_topo(
                 grid, ctrl_target, max_outer=k, session=sess_c, **ctrl_kw
             )
             sess_c = ctrl_rep["session"]
-            done_outer += max(int(ctrl_rep["iters"]), 1)
+            done_outer += k
             e_c = float(ctrl_rep["final_fine_energy"])
             md_c = float(ctrl_rep["final_mindet"])
             yield (
@@ -1367,7 +1365,6 @@ class ControlPointSmoother(Stage):
                     "frame_jumps": list(ctrl_rep.get("frame_jumps", [])),
                 },
             )
-            improved = md_c > 0.0 and (best is None or e_c < best[0] * (1.0 - 1e-5))
             if md_c > 0.0 and (best is None or e_c <= best[0]):
                 best = (
                     e_c,
@@ -1376,14 +1373,6 @@ class ControlPointSmoother(Stage):
                     [np.array(b) for b in ctrl_topo.b_fields],
                     np.array(grid.global_nodes),
                 )
-            if improved:
-                stalled_chunks = 0
-            else:
-                stalled_chunks += 1
-                if stalled_chunks >= 2:
-                    break
-            if ctrl_rep["converged"] or ctrl_rep["iters"] == 0:
-                break
         if best is not None and ctrl_rep is not None:
             e_last = float(ctrl_rep["final_fine_energy"])
             md_last = float(ctrl_rep["final_mindet"])

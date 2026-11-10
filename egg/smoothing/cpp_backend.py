@@ -594,6 +594,7 @@ class CppStructuredSweepSession:
         *,
         phase: str = "barrier",
         grad_tol: float = 1e-8,
+        grad_rtol: float = 1e-4,
         alpha_min: float = 1e-4,
         lm0: float = 0.0,
         pcg_max_iter: int = 200,
@@ -601,15 +602,19 @@ class CppStructuredSweepSession:
         pcg_forcing: bool = True,
         model_db: bool = True,
     ) -> dict:
-        """Run up to ``n_outer`` control-net reduced Gauss-Newton iterations on
+        """Run ``n_outer`` control-net reduced Gauss-Newton iterations on
         the resident control state (requires ``control=`` at construction).
+
+        ``grad_tol`` and ``grad_rtol`` are accepted for compatibility but
+        ignored; they do not stop the requested iteration loop.
 
         Each iteration pulls the fine TMOP gradient back to the free controls,
         solves ``(A + lambda I) dC = -G`` by Jacobi-preconditioned matrix-free
         PCG with the per-sample full GN Hessian action, and line-searches the
         node-space correction ``M dC`` on the global fine energy under the
-        standard accept rule (finite, monotone to tol, min det > 0); rejection
-        bumps the Levenberg damping. Shape phases only — untangle stays nodal.
+        standard accept rule (finite, monotone to tol, min det > 0);
+        rejected iterations leave the state unchanged and continue. Shape
+        phases only — untangle stays nodal.
 
         ``pcg_forcing`` (default) applies an inexact-Newton forcing term: the
         effective PCG tolerance is ``max(pcg_rtol, min(0.5,
@@ -626,12 +631,14 @@ class CppStructuredSweepSession:
         Returns a report dict ``{energies, mindets, alphas, frame_jumps,
         iters, converged}`` mirroring
         :func:`egg.smoothing.control_ref.run_control_ref`; ``frame_jumps``
-        is the energy injected by each frame rebuild.
+        is the energy injected by each frame rebuild. ``converged`` remains
+        in the report for compatibility and is always false.
         """
         return self._session.run_control(
             n_outer,
             phase=phase,
             grad_tol=grad_tol,
+            grad_rtol=grad_rtol,
             alpha_min=alpha_min,
             lm0=lm0,
             pcg_max_iter=pcg_max_iter,

@@ -27,7 +27,9 @@ namespace py = pybind11;
 #include "sweep.hpp"
 
 #include <array>
+#include <cmath>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <numeric>
 #include <stdexcept>
@@ -1280,8 +1282,7 @@ class CppStructuredSweepSession
                 : SessVariant {std::in_place_type<StructuredSession<3>>,
                                make_structured_session<3>(
                                  ctx_arrays, structured, X0.data(), num_nodes_, device, control)})
-    {
-    }
+    {}
 
     // Run n_sweeps of block-Jacobi on the resident packed X (per-sweep halo +
     // broadcast included); omega is the SOR/damping weight.
@@ -1381,7 +1382,8 @@ class CppStructuredSweepSession
     // egg.smoothing.control_ref.run_control_ref.
     py::dict run_control(int n_outer,
                          const std::string& phase,
-                         double grad_tol,
+                         double,
+                         double,
                          double alpha_min,
                          double lm0,
                          int pcg_max_iter,
@@ -1402,7 +1404,6 @@ class CppStructuredSweepSession
               }
               egg::ControlOptions opts;
               opts.n_outer = n_outer;
-              opts.grad_tol = static_cast<egg::real>(grad_tol);
               opts.alpha_min = static_cast<egg::real>(alpha_min);
               opts.lm0 = static_cast<egg::real>(lm0);
               opts.pcg_max_iter = pcg_max_iter;
@@ -1625,18 +1626,20 @@ PYBIND11_MODULE(cpp_core, m)
            py::kw_only(),
            py::arg("phase") = "barrier",
            py::arg("grad_tol") = 1e-8,
+           py::arg("grad_rtol") = 1e-4,
            py::arg("alpha_min") = 1e-4,
            py::arg("lm0") = 0.0,
            py::arg("pcg_max_iter") = 200,
            py::arg("pcg_rtol") = 1e-10,
            py::arg("pcg_forcing") = true,
            py::arg("model_db") = true,
-           "Run up to n_outer control-net reduced Gauss-Newton iterations on the\n"
+           "Run n_outer control-net reduced Gauss-Newton iterations on the\n"
            "resident control state (session must be built with a control wire).\n"
-           "Each iteration: reduced gradient G = M_f^T g, Jacobi-preconditioned\n"
-           "matrix-free PCG on (A + lambda I) dC = -G with the per-sample full GN\n"
-           "Hessian action, corr = M dC, and a backtracking line search on the\n"
-           "global fine energy under the standard accept rule; rejection bumps the\n"
+           "Each iteration solves the matrix-free reduced GN system by\n"
+           "Jacobi-preconditioned PCG and backtracks on the global fine energy\n"
+           "under the standard accept rule. grad_tol and grad_rtol are accepted\n"
+           "for compatibility but ignored; a failed line search leaves the\n"
+           "state unchanged for the remaining iterations.\n"
            "Levenberg damping. pcg_forcing (default) applies an inexact-Newton\n"
            "forcing term — the effective PCG tolerance is\n"
            "max(pcg_rtol, min(0.5, sqrt(max|G|/max|G|_0))) — so early steps solve\n"

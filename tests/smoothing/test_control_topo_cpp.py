@@ -114,6 +114,23 @@ def test_parity_two_block_seam():
         assert seam_c1_jump(topo, si) < 1e-12
 
 
+def test_device_convergence_is_independent_of_physical_scale():
+    from egg.smoothing.control_backend import run_control_topo
+
+    grid = _lr_grid(wave=0.3)
+    _perturb(grid)
+    grid.global_nodes *= 1e9
+    for block in grid.blocks:
+        block.nodes *= 1e9
+
+    _topo, report = run_control_topo(
+        grid, IdentityTarget(2), device="cpu", max_outer=10, **_EXACT
+    )
+
+    assert report["iters"] > 0
+    assert report["energies"][-1] < report["energies"][0]
+
+
 def test_parity_crossing():
     ref, dev = _run_pair(_quad_grid)
     _assert_parity(ref, dev)

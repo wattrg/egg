@@ -222,12 +222,9 @@ class BoundaryLayerTarget:
         """Physical position of the cell corner that sits on the wall face."""
         d = block.nodes.ndim - 1
         idx = list(int(cell_base[a]) for a in range(d))
-        if self.wall_side == 1:
-            idx[self.wall_axis] += (
-                block.logical_shape[self.wall_axis] - 1 - int(cell_base[self.wall_axis])
-            )
-        # else: low side, cell_base already on/under the wall face
-        # Clamp to valid range.
+        idx[self.wall_axis] = (
+            0 if self.wall_side == 0 else block.logical_shape[self.wall_axis] - 1
+        )
         for a in range(d):
             idx[a] = min(max(idx[a], 0), block.logical_shape[a] - 1)
         return np.asarray(block.nodes[tuple(idx)], dtype=float)
@@ -235,14 +232,13 @@ class BoundaryLayerTarget:
     def _warm_frames(self, block) -> None:
         """Batch-fill the frame cache for every node of ``block``.
 
-        ``_wall_anchor`` anchors a cell at its own layer's node (not the
-        wall-face node of its column), so every block node is a potential
-        anchor. One C++ ``project_frame_batch`` call over all of them (feet
-        and tangents from the same Newton) replaces a scalar projection per
-        anchor (2D only; the normal is the tangent rotated 90 deg CCW,
-        matching ``entity.normal``). Entities without a SoA encoder fall
-        back to the Python batch methods; anchors the batch misses still
-        resolve through the scalar path.
+        ``_wall_anchor`` anchors each cell at its wall-face node, so every
+        node on that face is a potential anchor. One C++ ``project_frame_batch``
+        call over all of them (feet and tangents from the same Newton) replaces
+        a scalar projection per anchor (2D only; the normal is the tangent
+        rotated 90 deg CCW, matching ``entity.normal``). Entities without a SoA
+        encoder fall back to the Python batch methods; anchors the batch misses
+        still resolve through the scalar path.
         """
         if id(block) in self._warmed_blocks:
             return
@@ -354,12 +350,11 @@ class DeclusterSingularities:
 
     Around each singularity the anisotropic wall-clustering target fights the
     regular fan the C2 / orthogonality metric wants — a clustered pentagon can
-    never be both equal-angled and equal-length. This wrapper blends the base
-    ``W`` toward a *size-preserving* isotropic target ``h * I`` (``h`` the base
-    cell edge from ``det W``) over a graph-hop radius around every singularity,
-    so the fan relaxes to far-field spacing there while the base target is
-    untouched elsewhere. ``det W`` stays positive (convex blend of the base
-    ``W`` and a co-oriented ``h * I`` of the same determinant scale).
+    never be both equal-angled and equal-length. This wrapper gradually removes
+    the anisotropy of ``W`` over a graph-hop radius around every singularity,
+    while preserving its determinant and polar rotation. Thus the fan can
+    relax to isotropic spacing without introducing a target-size jump or
+    reversing orientation; the base target is untouched elsewhere.
 
     Parameters
     ----------
@@ -420,14 +415,16 @@ class DeclusterSingularities:
                     self._cell_lam[(bi, tuple(base_idx))] = lam
 
     def __call__(self, bi, block, cell_base, corner_offset) -> np.ndarray:
-        """Base W blended toward size-preserving isotropy near singularities."""
+        """Reduce target anisotropy near singularities at constant size."""
         W = self.base(bi, block, cell_base, corner_offset)
         lam = self._cell_lam.get((bi, tuple(int(c) for c in cell_base)), 0.0)
         if lam <= 0.0:
             return W
         d = W.shape[0]
-        h = abs(float(np.linalg.det(W))) ** (1.0 / d)
-        return (1.0 - lam) * W + lam * (h * np.eye(d))
+        u, singular_values, vt = np.linalg.svd(W)
+        h = float(np.prod(singular_values)) ** (1.0 / d)
+        blended_values = h * (singular_values / h) ** (1.0 - lam)
+        return (u * blended_values) @ vt
 
 
 class MultiBlockTarget:

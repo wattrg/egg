@@ -484,6 +484,7 @@ def run_control_wall_ref(
     *,
     max_outer: int = 30,
     grad_tol: float = 1e-8,
+    grad_rtol: float = 1e-4,
     alpha_min: float = 1e-4,
     lm0: float = 0.0,
     model_db: bool = False,
@@ -500,6 +501,8 @@ def run_control_wall_ref(
     and the step direction — the step model then knows wall nodes only move
     along the CAD, which removes the model error that feeds the
     frame-to-frame ratchet.
+    ``grad_tol`` and ``grad_rtol`` are retained for API compatibility but do
+    not stop the solver; it runs the requested outer iterations.
     """
     cref = wref.cref
     st = cref.ctx.energy_stencil
@@ -519,7 +522,6 @@ def run_control_wall_ref(
         )
 
     energies, mindets, alphas, frame_jumps = [], [], [], []
-    converged = False
     iters = 0
 
     for _ in range(max_outer):
@@ -545,9 +547,6 @@ def run_control_wall_ref(
         Gq = R.T @ (G_full.reshape(-1) + Gp)
         Aq = R.T @ (A_full + Ap) @ R
         nq = Gq.shape[0]
-        if np.abs(Gq).max() < grad_tol:
-            converged = True
-            break
 
         accepted = False
         for _try in range(8):  # Levenberg ladder
@@ -583,9 +582,6 @@ def run_control_wall_ref(
                 lam = lam / 3.0 if alpha == 1.0 else lam
                 break
             lam = max(10.0 * lam, 1e-8 * float(np.trace(Aq)) / nq)
-        if not accepted:
-            break
-
     # Final consistency pass: reproject + b so the reported state is exact.
     _build_frame(wref)
     cref.write_to_grid()
@@ -599,5 +595,5 @@ def run_control_wall_ref(
         "final_fine_energy": e_f,
         "final_mindet": md,
         "iters": iters,
-        "converged": converged,
+        "converged": False,
     }

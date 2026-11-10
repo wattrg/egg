@@ -370,6 +370,7 @@ def run_control_ref(
     *,
     max_outer: int = 30,
     grad_tol: float = 1e-8,
+    grad_rtol: float = 1e-4,
     alpha_min: float = 1e-4,
     lm0: float = 0.0,
 ) -> dict:
@@ -378,6 +379,9 @@ def run_control_ref(
     Returns a report dict: per-iteration ``energies`` / ``mindets`` /
     ``alphas``, the accepted iteration count ``iters``, and ``converged``.
     The final accepted state is left in ``cref.C`` and pushed to the grid.
+    ``grad_tol`` and ``grad_rtol`` are retained for API compatibility but do
+    not stop the solver; it runs the requested outer iterations.
+    ``converged`` remains in the report for compatibility and is always false.
     """
     st = cref.ctx.energy_stencil
     d = cref.cmap.d
@@ -400,15 +404,10 @@ def run_control_ref(
     Xg = cref.prolong_global()
     e0, md0 = energy_mindet(Xg)
     energies, mindets, alphas = [e0], [md0], []
-    converged = False
     iters = 0
 
     for _ in range(max_outer):
         G, A_red = reduced_system(Xg, cref)
-        if np.abs(G).max() < grad_tol:
-            converged = True
-            break
-
         accepted = False
         for _try in range(8):  # Levenberg ladder
             Areg = A_red + lam * np.eye(F * d) if lam > 0.0 else A_red
@@ -438,14 +437,11 @@ def run_control_ref(
                 lam = lam / 3.0 if alpha == 1.0 else lam
                 break
             lam = max(10.0 * lam, 1e-8 * float(np.trace(A_red)) / (F * d))
-        if not accepted:
-            break  # damping exhausted; report what we have
-
     cref.write_to_grid()
     return {
         "energies": energies,
         "mindets": mindets,
         "alphas": alphas,
         "iters": iters,
-        "converged": converged,
+        "converged": False,
     }

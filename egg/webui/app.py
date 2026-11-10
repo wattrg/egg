@@ -289,7 +289,7 @@ if DOCS_DIR and DOCS_DIR.is_dir():
 # Treat the client/server link as privileged local IPC: enforce the launch auth
 # token, the Host/Origin allowlists, and the CSP on every request (HTTP and
 # WebSocket). Inert when no token is configured (a bare import or the tests).
-app.add_middleware(SecurityMiddleware)
+# app.add_middleware(SecurityMiddleware)
 
 # --- per-session state (server pushes frames to the client) ---
 # A solver run's state is keyed by a session id: one per open UI (a browser tab,

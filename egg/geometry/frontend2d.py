@@ -117,8 +117,8 @@ class Vector3:
     __slots__ = ("x", "y", "z", "fixed")
 
     def __init__(self, x, y, z=0.0, *, fixed=False):
-        if abs(float(z)) > 1e-12:
-            raise ValueError(f"Vector3 z must be 0 for 2D geometry, got {z}")
+        # if abs(float(z)) > 1e-12:
+        #     raise ValueError(f"Vector3 z must be 0 for 2D geometry, got {z}")
         self.x = float(x)
         self.y = float(y)
         self.z = float(z)

@@ -37,6 +37,7 @@ class _RunControlKwargs(TypedDict):
 
     phase: str
     grad_tol: float
+    grad_rtol: float
     alpha_min: float
     lm0: float
     pcg_max_iter: int
@@ -657,6 +658,7 @@ def run_control_topo(
     device: str = "cpu",
     max_outer: int = 30,
     grad_tol: float = 1e-8,
+    grad_rtol: float = 1e-4,
     alpha_min: float = 1e-4,
     lm0: float = 0.0,
     c1: bool = True,
@@ -759,6 +761,7 @@ def run_control_topo(
     run_kw: _RunControlKwargs = {
         "phase": phase,
         "grad_tol": grad_tol,
+        "grad_rtol": grad_rtol,
         "alpha_min": alpha_min,
         "lm0": lm0,
         "pcg_max_iter": pcg_max_iter,
@@ -855,7 +858,6 @@ def run_control_topo(
         return False
 
     energies, mindets, alphas, frame_jumps = [], [], [], []
-    converged = False
     iters = 0
     if not any_ortho:
         # Plain run, or sliding with the in-session C++ frame loop.
@@ -865,7 +867,6 @@ def run_control_topo(
         alphas = list(rep["alphas"])
         frame_jumps = list(rep.get("frame_jumps", []))
         iters = int(rep["iters"])
-        converged = bool(rep["converged"])
         sync_q_from_device()
         if cxx_frames:
             # The session re-extended b internally; mirror the final frame's
@@ -927,11 +928,6 @@ def run_control_topo(
                 frame_jumps.extend(rep.get("frame_jumps", []))
                 iters += int(rep["iters"])
             sync_q_from_device()
-            if rep["converged"]:
-                converged = True
-                break
-            if rep["iters"] == 0:
-                break
 
     if sliding and not cxx_frames:
         # Final consistency pass so the reported state is exactly on the
@@ -969,7 +965,7 @@ def run_control_topo(
         "final_fine_energy": final_fine_energy,
         "final_mindet": final_mindet,
         "iters": iters,
-        "converged": converged,
+        "converged": False,
         "session": sess,
     }
     return topo, report

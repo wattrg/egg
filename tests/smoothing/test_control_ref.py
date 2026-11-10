@@ -19,6 +19,7 @@ before any device or multi-block work builds on it:
 import numpy as np
 import pytest
 
+from egg.smoothing import control_ref as control_ref_module
 from egg.geometry.control_net import tensor_map
 from egg.init.tfi import tfi_fill_interior
 from egg.smoothing import batch as _batch
@@ -275,3 +276,41 @@ def test_energy_iterations_and_regrid():
     # (iii) algebraic regrid stays valid
     assert _resampled_mindet(cref, 2) > 0.0
     assert _resampled_mindet(cref, 4) > 0.0
+
+
+def test_gradient_convergence_is_independent_of_physical_scale():
+    target = IdentityTarget(d=2)
+    grid = _make_wavy_grid()
+    scale = 1e9
+    grid.global_nodes *= scale
+    for block in grid.blocks:
+        block.nodes *= scale
+
+    cref = build_control_ref(grid, target, (6, 6))
+    report = run_control_ref(cref, max_outer=30)
+
+    assert report["iters"] > 0
+    assert report["energies"][-1] < report["energies"][0]
+
+
+def test_small_absolute_gradient_does_not_imply_convergence():
+    cref = build_control_ref(_make_wavy_grid(), IdentityTarget(d=2), (6, 6))
+
+    report = run_control_ref(cref, max_outer=1, grad_tol=1e100)
+
+    assert report["iters"] == 1
+    assert not report["converged"]
+
+
+def test_zero_gradient_runs_requested_outer_iterations(monkeypatch):
+    cref = build_control_ref(_make_wavy_grid(), IdentityTarget(d=2), (6, 6))
+
+    def zero_system(_Xg, context):
+        n = context.n_free * context.cmap.d
+        return np.zeros((context.n_free, context.cmap.d)), np.eye(n)
+
+    monkeypatch.setattr(control_ref_module, "reduced_system", zero_system)
+    report = run_control_ref(cref, max_outer=4)
+
+    assert report["iters"] == 4
+    assert not report["converged"]

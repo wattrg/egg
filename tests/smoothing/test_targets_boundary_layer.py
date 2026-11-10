@@ -153,6 +153,34 @@ def test_orientation_normal_parallel_to_entity_normal():
             assert cross < 1e-12
 
 
+def test_wall_anchor_stays_on_face_for_both_wall_sides():
+    """Layer targets use the wall-face node, independent of face orientation."""
+    from types import SimpleNamespace
+
+    nodes = np.arange(3 * 4 * 2, dtype=float).reshape(3, 4, 2)
+    block = SimpleNamespace(nodes=nodes, logical_shape=(3, 4))
+
+    low = BoundaryLayerTarget(
+        None,
+        first_height=0.1,
+        growth=1.2,
+        wall_axis=1,
+        wall_side=0,
+        tangential_spacing=0.2,
+    )
+    high = BoundaryLayerTarget(
+        None,
+        first_height=0.1,
+        growth=1.2,
+        wall_axis=1,
+        wall_side=1,
+        tangential_spacing=0.2,
+    )
+
+    np.testing.assert_array_equal(low._wall_anchor(block, (1, 2)), nodes[1, 0])
+    np.testing.assert_array_equal(high._wall_anchor(block, (1, 0)), nodes[1, -1])
+
+
 def test_multiblock_dispatch():
     topo, grid, tgt, bi, _ = _ring_block(
         dict(

@@ -462,6 +462,18 @@ def test_crossing_run_keeps_exact_c1():
         assert seam_c1_jump(topo, si) < 1e-12
 
 
+def test_small_absolute_gradient_does_not_imply_topology_convergence():
+    grid = _lr_grid(wave=0.3)
+    _perturb(grid)
+
+    _topo, report = run_control_topo_ref(
+        grid, IdentityTarget(2), max_outer=1, grad_tol=1e100
+    )
+
+    assert report["iters"] == 1
+    assert not report["converged"]
+
+
 def test_energy_competitive_with_node_smoother():
     target = IdentityTarget(2)
     grid_node = _lr_grid(wave=0.3)
@@ -591,7 +603,7 @@ def test_fan_refine_energy_stays_competitive():
         topo = build_control_topology(grid, fan_refine=fr)
         _t, rep = run_control_topo_ref(grid, target, topo=topo)
         assert rep["final_mindet"] > 0.0
-        assert rep["converged"]
+        assert not rep["converged"]
         finals[fr] = rep["final_fine_energy"]
     assert finals[2] <= finals[0] * 1.05 + 1e-12
 

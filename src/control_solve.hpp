@@ -307,7 +307,6 @@ inline void frame_wall_delta_kernel(sycl::queue& q,
 
 struct ControlOptions {
     int n_outer = 30;         ///< max outer GN iterations
-    real grad_tol = 1e-8_r;   ///< converged when max|G| drops below
     real alpha_min = 1e-4_r;  ///< line-search floor
     real lm0 = 0.0_r;         ///< initial Levenberg damping
     int lm_tries = 8;         ///< λ-ladder length per outer iteration
@@ -561,10 +560,6 @@ template <int D> class ControlSessionT
             vec_amax(q_, nfd, G_.data(), scal_.data());
             download(1, s);
             const real gmax = s[0];
-            if (gmax < opts.grad_tol) {
-                rep.converged = true;
-                break;
-            }
             if (outer == 0) { gmax0 = gmax; }
             const real pcg_tol =
               opts.pcg_forcing ? std::max(opts.pcg_rtol, std::min(0.5_r, sycl::sqrt(gmax / gmax0)))
@@ -652,7 +647,7 @@ template <int D> class ControlSessionT
                 }
                 if (!accepted) { lam = std::max(10.0_r * lam, lam_floor); }
             }
-            if (!accepted) { break; }  // damping exhausted; report what we have
+            if (!accepted) { continue; }
 
             // Commit: X += α corr, C_free += α dC.
             vec_axpy(q_, x_reals(), alpha, corr_.data(), X_);
@@ -1377,10 +1372,6 @@ template <int D> class ControlSessionT
             vec_amax(q_, nq_, qG_.data(), scal_.data());
             download(1, s);
             const real gmax = s[0];
-            if (gmax < opts.grad_tol) {
-                rep.converged = true;
-                break;
-            }
             if (outer == 0) { gmax0 = gmax; }
             const real pcg_tol =
               opts.pcg_forcing ? std::max(opts.pcg_rtol, std::min(0.5_r, sycl::sqrt(gmax / gmax0)))
@@ -1504,7 +1495,7 @@ template <int D> class ControlSessionT
                 }
                 if (!accepted) { lam = std::max(10.0_r * lam, lam_floor); }
             }
-            if (!accepted) { break; }
+            if (!accepted) { continue; }
 
             vec_axpy(q_, x_reals(), alpha, corr_.data(), X_);
             control_scatter_free_kernel<D>(q_,
@@ -2275,10 +2266,6 @@ template <int D> class ControlTopoSessionT
             vec_amax(q_, nq_, qG_.data(), scal_.data());
             download(1, s);
             const real gmax = s[0];
-            if (gmax < opts.grad_tol) {
-                rep.converged = true;
-                break;
-            }
             if (outer == 0) { gmax0 = gmax; }
             const real pcg_tol =
               opts.pcg_forcing ? std::max(opts.pcg_rtol, std::min(0.5_r, sycl::sqrt(gmax / gmax0)))
@@ -2403,7 +2390,7 @@ template <int D> class ControlTopoSessionT
                 }
                 if (!accepted) { lam = std::max(10.0_r * lam, lam_floor); }
             }
-            if (!accepted) { break; }
+            if (!accepted) { continue; }
 
             vec_axpy(q_, x_reals(), alpha, corr_.data(), X_);
             vec_axpy(q_, nsd, alpha, dCfull_.data(), C_.data());

@@ -2154,6 +2154,7 @@ def run_control_topo_ref(
     metric: str = "shape_2d",
     max_outer: int = 30,
     grad_tol: float = 1e-8,
+    grad_rtol: float = 1e-4,
     alpha_min: float = 1e-4,
     lm0: float = 0.0,
     c1: bool = True,
@@ -2170,6 +2171,8 @@ def run_control_topo_ref(
     frame, one global GN system over the free reduced DOFs (penalties composed
     into the system AND the line-search energy), Levenberg ladder, and the
     codebase accept rule on the fine grid. Returns ``(topology, report)``.
+    ``grad_tol`` and ``grad_rtol`` are retained for API compatibility but do
+    not stop the solver; it runs the requested outer iterations.
     """
     from egg.smoothing.batch import energy_and_mindet, make_chain_J
 
@@ -2259,7 +2262,6 @@ def run_control_topo_ref(
 
     lam = float(lm0)
     energies, mindets, alphas = [], [], []
-    converged = False
     iters = 0
 
     for _ in range(max_outer):
@@ -2314,10 +2316,6 @@ def run_control_topo_ref(
             Gp = Gq[free_cols]
             Ap = Aq[np.ix_(free_cols, free_cols)]
 
-        if np.abs(Gp).max() < grad_tol:
-            converged = True
-            break
-
         accepted = False
         npq = Gp.shape[0]
         for _try in range(8):  # Levenberg ladder
@@ -2347,9 +2345,6 @@ def run_control_topo_ref(
                 lam = lam / 3.0 if alpha == 1.0 else lam
                 break
             lam = max(10.0 * lam, 1e-8 * float(np.trace(Ap)) / npq)
-        if not accepted:
-            break
-
     topo.write_to_grid()
     Xg = topo.prolong_global()
     e_f, md = fine_energy_mindet(Xg)
@@ -2360,5 +2355,5 @@ def run_control_topo_ref(
         "final_fine_energy": e_f,
         "final_mindet": md,
         "iters": iters,
-        "converged": converged,
+        "converged": False,
     }
