@@ -124,3 +124,55 @@ def test_control_smoother_keeps_interface_on_cad_and_clusters_per_side():
     # columns lie on unassociated outer faces, which the net keeps fixed.
     for name, r in heights.items():
         assert 0.5 < r < 2.0, (name, r)
+
+
+def test_wall_seam_projection_carries_thin_layers_inside_the_bend():
+    """Projecting the interface controls onto a curved wall must not fold a
+    thin layer on the inside of the bend: the rows behind them move with it."""
+    from egg.smoothing import respace_first_layers
+
+    b = TopologyBuilder(d=2)
+    for n, p in [
+        ("sw", (0, 0)),
+        ("s", (1, 0)),
+        ("se", (2, 0)),
+        ("nw", (0, 1)),
+        ("n", (1, 1)),
+        ("ne", (2, 1)),
+    ]:
+        b.add_corner(n, p)
+    b.add_block("L", ("sw", "nw", "s", "n"), (20, 10))
+    b.add_block("R", ("s", "n", "se", "ne"), (20, 10), domain="solid")
+    # Tight bend (radius ~0.71) curving around L, the inside of the bend.
+    wall = Arc(p0=Vector3(1, 0), p1=Vector3(1, 1), centre=Vector3(0.5, 0.5))
+    b.associate("L", "east", wall)
+    b.associate("R", "west", wall)
+    b.set_boundary_layer(
+        wall, blocks=("L",), first_height=1e-4, growth=1.2, n_layers=6, n_fixed=6
+    )
+    topo = b.build()
+    grid = topo.initialize_grid()
+    respace_first_layers(grid, pin=False)  # 1e-4 first layer in L
+
+    def min_corner_det(X):
+        out = np.inf
+        for dm in grid.block_dof_maps:
+            G = X[dm]
+            e0, e1 = G[1:, :-1] - G[:-1, :-1], G[:-1, 1:] - G[:-1, :-1]
+            f0, f1 = G[1:, 1:] - G[:-1, 1:], G[1:, 1:] - G[1:, :-1]
+            det = np.minimum(
+                e0[..., 0] * e1[..., 1] - e0[..., 1] * e1[..., 0],
+                f0[..., 0] * f1[..., 1] - f0[..., 1] * f1[..., 0],
+            )
+            out = min(out, float(det.min()))
+        return out
+
+    ct = build_control_topology(grid, walls=True, fit_spacing="chord")
+    # Sliding interface controls sit on the arc...
+    on_wall = np.array([ct.q[c] for c, e in ct.root_entity.items() if e is wall])
+    np.testing.assert_allclose(on_wall, wall.project_many(on_wall), atol=1e-12)
+    # ...and the fitted net keeps the input's thin layer valid (without the
+    # carry this folds to about -2e-3).
+    md_in = min_corner_det(np.asarray(grid.global_nodes))
+    md_fit = min_corner_det(ct.prolong_global())
+    assert md_fit > 0.5 * md_in > 0

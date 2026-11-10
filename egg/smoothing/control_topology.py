@@ -89,6 +89,7 @@ class SparseReduction(Protocol):
     def tocsc(self) -> _CsrArrays: ...
     def toarray(self) -> np.ndarray: ...
 
+
 from egg.geometry.control_net import (
     bspline_basis,
     clamped_knots,
@@ -1360,8 +1361,20 @@ def build_control_topology(
     # Sliding roots start ON their entity (mirrors the single-block wall
     # reference; b then absorbs the boundary delta against the projected
     # spline).
+    q_fit = q0.copy()
     for col, ent in root_entity.items():
         q0[col] = ent.project(q0[col])
+    if wall_seam_faces:
+        _carry_wall_seam_layers(
+            q0,
+            q_fit,
+            R,
+            root_entity,
+            root_free,
+            wall_seam_faces,
+            ctrl_shapes,
+            block_offsets,
+        )
     C_proj = R @ q0
     fit_residual = float(np.abs(C_proj - C0).max())
 
@@ -1423,6 +1436,69 @@ def build_control_topology(
         wall_seam_faces=wall_seam_faces,
         axis_params=axis_params,
     )
+
+
+def _carry_wall_seam_layers(
+    q0: np.ndarray,
+    q_fit: np.ndarray,
+    R,
+    root_entity: dict,
+    root_free: np.ndarray,
+    wall_seam_faces: set,
+    ctrl_shapes: list,
+    block_offsets: np.ndarray,
+) -> None:
+    """Carry the near-wall control layers along with a wall seam's projection.
+
+    A fitted control row does not lie on its curved wall (at a fillet the
+    control polygon sits off the curve), and the sliding wall roots are
+    projected onto their entity (``q_fit`` -> ``q0``). On a fluid/solid
+    interface that pushes the face controls into the side on the inside of
+    the bend while the rows behind them stay put — at a small fillet with
+    hair-thin clustered layers it folds the first layer through itself. Here
+    each projected face control's displacement is added to the free plain
+    roots behind it with a cosine ramp, ``(1 + cos(pi k / (n - 1))) / 2`` —
+    flat at the wall, so the near-wall layers move rigidly with it on both
+    sides (a linear decay leaves an O(delta / n) shear that still folds a
+    thin enough layer), and zero, also flat, at the block's opposite face. A root
+    reached from several faces (shared across a seam) takes the mean of its
+    proposed shifts. Mutates ``q0``.
+    """
+    Rc = R.tocsr()
+
+    def plain_root(row: int) -> int | None:
+        lo, hi = Rc.indptr[row], Rc.indptr[row + 1]
+        if hi - lo == 1 and abs(Rc.data[lo] - 1.0) < 1e-12:
+            return int(Rc.indices[lo])
+        return None
+
+    proposals: dict[int, list[np.ndarray]] = {}
+    for bi, axis, side in wall_seam_faces:
+        shape = ctrl_shapes[bi]
+        n = shape[axis]
+        taxes = [k for k in range(len(shape)) if k != axis]
+        for tang in product(*(range(shape[k]) for k in taxes)):
+            idx = [0] * len(shape)
+            for m, k in enumerate(taxes):
+                idx[k] = tang[m]
+            idx[axis] = 0 if side == 0 else n - 1
+            face_col = plain_root(
+                int(block_offsets[bi] + np.ravel_multi_index(idx, shape))
+            )
+            if face_col is None or face_col not in root_entity:
+                continue
+            delta = q0[face_col] - q_fit[face_col]
+            for k in range(1, n - 1):
+                idx[axis] = k if side == 0 else n - 1 - k
+                col = plain_root(
+                    int(block_offsets[bi] + np.ravel_multi_index(idx, shape))
+                )
+                if col is None or not root_free[col]:
+                    continue
+                w = 0.5 * (1.0 + np.cos(np.pi * k / (n - 1)))
+                proposals.setdefault(col, []).append(w * delta)
+    for col, shifts in proposals.items():
+        q0[col] += np.mean(shifts, axis=0)
 
 
 def wall_b_field(topo: ControlTopology, bi: int, X0: np.ndarray) -> np.ndarray:
