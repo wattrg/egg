@@ -134,6 +134,7 @@ class TopologyBuilder:
         nw: Any = None,
         ne: Any = None,
         res: tuple[int, ...] | None = None,
+        domain: str = "fluid",
     ) -> "TopologyBuilder":
         """Declare a structured block.
 
@@ -154,6 +155,11 @@ class TopologyBuilder:
             ``res`` is an alias for the compass form.
         sw, se, nw, ne : str or Vector3 or Node, optional
             Compass-form corner references.
+        domain : {"fluid", "solid"}, optional
+            Physical domain of the block (default ``"fluid"``). Fluid and solid
+            blocks are meshed and smoothed together, so a fluid/solid interface
+            is node-conforming; the exporters split the grid per domain (lmr
+            ``registerSolidGrid``, SU2 multizone). See also :meth:`set_domain`.
         """
         compass = (sw, nw, se, ne)  # product((0,1), repeat=2) order
         if corners is None:
@@ -186,7 +192,35 @@ class TopologyBuilder:
             name=name,
             corner_names=corner_names,
             resolutions=resolutions,
+            domain=domain,
         )
+        return self
+
+    def set_domain(self, domain: str, *blocks: Any) -> "TopologyBuilder":
+        """Assign ``domain`` (``"fluid"`` / ``"solid"``) to existing blocks.
+
+        ``blocks`` are block names, :class:`Block` handles, or iterables of
+        either (e.g. a :class:`BlockArray`'s ``names`` grid), convenient for
+        blocks created in bulk by :meth:`add_block_array`.
+        """
+        from dataclasses import replace
+
+        def _names(obj):
+            if isinstance(obj, str):
+                yield obj
+            elif isinstance(obj, Block):
+                yield obj.name
+            elif isinstance(obj, BlockArray):
+                for col in obj.names:
+                    yield from (n for n in col if n in self._block_specs)
+            else:
+                for o in obj:
+                    yield from _names(o)
+
+        for name in _names(blocks):
+            if name not in self._block_specs:
+                raise ValueError(f"set_domain() references unknown block '{name}'")
+            self._block_specs[name] = replace(self._block_specs[name], domain=domain)
         return self
 
     def block(
@@ -200,11 +234,22 @@ class TopologyBuilder:
         nw: Any = None,
         ne: Any = None,
         res: tuple[int, ...] | None = None,
+        domain: str = "fluid",
     ) -> "Block":
         """Like :meth:`add_block`, but return a :class:`Block` handle for fluent
         face operations (``.north.on(edge)``, ``.east.tag("wall")``,
         ``.west.join(other.east)``) instead of the builder itself."""
-        self.add_block(name, corners, resolutions, sw=sw, se=se, nw=nw, ne=ne, res=res)
+        self.add_block(
+            name,
+            corners,
+            resolutions,
+            sw=sw,
+            se=se,
+            nw=nw,
+            ne=ne,
+            res=res,
+            domain=domain,
+        )
         actual = name if name is not None else next(reversed(self._block_specs))
         return Block(self, actual)
 
@@ -241,7 +286,11 @@ class TopologyBuilder:
             self._check_face(fa.axis, fa.side, "connect", fa)
             self._check_face(fb.axis, fb.side, "connect", fb)
             block_b, axis_a, side_a, axis_b, side_b = (
-                side_a, fa.axis, fa.side, fb.axis, fb.side
+                side_a,
+                fa.axis,
+                fa.side,
+                fb.axis,
+                fb.side,
             )
         else:
             self._check_face(axis_a, side_a, "connect")
@@ -382,6 +431,7 @@ class TopologyBuilder:
         corner_prefix: str = "c",
         block_prefix: str = "b",
         skip: set[tuple[int, int]] | None = None,
+        domain: str = "fluid",
     ) -> "BlockArray":
         """Add an ``nib x njb`` array of blocks over a four-edge patch.
 
@@ -414,6 +464,8 @@ class TopologyBuilder:
             and returned, so hand-built replacement blocks (e.g. a
             singularity insertion) can share them; the caller owns the
             skipped cells' boundary associations and tags.
+        domain : {"fluid", "solid"}, optional
+            Physical domain of every block in the array (default ``"fluid"``).
 
         Returns
         -------
@@ -469,6 +521,7 @@ class TopologyBuilder:
                     nw=corner[i, j + 1],
                     ne=corner[i + 1, j + 1],
                     res=(nx[i], ny[j]),
+                    domain=domain,
                 )
         for i in range(nib):
             if (i, 0) not in skip:
@@ -929,6 +982,16 @@ class Block:
     def __init__(self, builder: "TopologyBuilder", name: str):
         self._b = builder
         self.name = name
+
+    def set_domain(self, domain: str) -> "Block":
+        """Assign this block's physical domain (``"fluid"`` / ``"solid"``)."""
+        self._b.set_domain(domain, self.name)
+        return self
+
+    @property
+    def domain(self) -> str:
+        """This block's physical domain."""
+        return self._b._block_specs[self.name].domain
 
     def face(self, face: Face | str) -> BlockFace:
         """The named :class:`BlockFace` (validated against the grid dimension)."""

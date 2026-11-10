@@ -16,6 +16,13 @@ global DOF map already deduplicates them.
 
 Boundary markers come from :attr:`BlockTopology.boundary_tags` (see
 :meth:`TopologyBuilder.tag_boundary`) or from an explicit ``markers`` mapping.
+
+Conjugate (fluid + solid) grids: blocks carry a ``domain`` (see
+:meth:`TopologyBuilder.add_block`). ``export_su2(grid, path, domain="solid")``
+writes one domain as a standalone mesh; with no ``domain`` a mixed grid is
+written as an SU2 multizone file. Either way, each side of a fluid/solid
+interface gets its own marker (``fluid_interface`` / ``solid_interface`` by
+default) over node-identical faces.
 """
 
 from __future__ import annotations
@@ -26,6 +33,7 @@ from typing import Iterable, Mapping
 import numpy as np
 
 from egg.core.types import MultiBlockGrid
+from egg.topology.block_topology import DOMAINS
 
 __all__ = ["export_su2"]
 
@@ -39,6 +47,9 @@ def export_su2(
     grid: MultiBlockGrid,
     path: str | os.PathLike,
     markers: Mapping[str, Iterable[tuple[str, int, int]]] | None = None,
+    *,
+    domain: str | None = None,
+    interface_markers: Mapping[str, str] | None = None,
 ) -> None:
     """Write ``grid`` to ``path`` in the SU2 native ASCII mesh format.
 
@@ -47,7 +58,22 @@ def export_su2(
     @param path     Output file path (conventionally ``*.su2``).
     @param markers  Optional mapping of marker name to an iterable of
                     ``(block_name, axis, side)`` block faces.  When omitted,
-                    the topology's ``boundary_tags`` are used.
+                    the topology's ``boundary_tags`` are used.  Faces of
+                    blocks outside the exported domain are skipped.
+    @param domain   Export only the blocks of this domain (``"fluid"`` or
+                    ``"solid"``, see :meth:`TopologyBuilder.add_block`) as a
+                    single-zone mesh, nodes renumbered from zero.  When
+                    omitted, a single-domain grid is written as one zone and a
+                    grid mixing fluid and solid blocks as an SU2 multizone file
+                    (``NZONE=`` header, one ``IZONE=`` section per domain in
+                    fluid, solid order) for a conjugate heat-transfer setup.
+    @param interface_markers  Marker name, per domain, for that domain's side
+                    of a fluid/solid interface; defaults to
+                    ``"<domain>_interface"`` (``fluid_interface`` /
+                    ``solid_interface``).  The interface is node-conforming:
+                    both zones carry identical copies of its nodes, which is
+                    what SU2's ``MARKER_ZONE_INTERFACE`` /
+                    ``MARKER_CHT_INTERFACE`` pairing expects.
 
     Cells with negative orientation (clockwise quads / left-handed hexes) are
     reordered so every exported element has positive volume.
@@ -62,8 +88,77 @@ def export_su2(
             "grid.global_nodes contains NaN — initialize the grid before export"
         )
 
-    elements = _gather_volume_elements(grid, d)
+    topo = grid.topology
+    block_domains = _block_domains(grid)
+    if domain is not None:
+        if domain not in DOMAINS:
+            raise ValueError(f"domain must be one of {DOMAINS}, got {domain!r}")
+        if domain not in block_domains.values():
+            raise ValueError(f"grid has no {domain!r} blocks to export")
+        zones = [domain]
+    else:
+        zones = [dom for dom in DOMAINS if dom in block_domains.values()]
+
     marker_faces = _resolve_markers(grid, markers)
+    for faces in marker_faces.values():
+        for block_name, _axis, _side in faces:
+            _block_dof_map(grid, block_name)  # unknown block -> ValueError
+    iface_names = dict(interface_markers or {})
+    cross = topo.domain_interfaces() if hasattr(topo, "domain_interfaces") else []
+
+    with open(path, "w") as f:
+        if len(zones) > 1:
+            f.write(f"NZONE= {len(zones)}\n")
+        for iz, zone in enumerate(zones, 1):
+            if len(zones) > 1:
+                f.write(f"IZONE= {iz}\n")
+            members = {b for b, dom in block_domains.items() if dom == zone}
+            zone_markers = {
+                name: [fc for fc in faces if fc[0] in members]
+                for name, faces in marker_faces.items()
+            }
+            zone_markers = {n: fc for n, fc in zone_markers.items() if fc}
+            iface = [
+                (fs.block_name, fs.axis, fs.side)
+                for fs, _other in cross
+                if fs.block_name in members
+            ]
+            if iface:
+                name = iface_names.get(zone, f"{zone}_interface")
+                zone_markers.setdefault(name, []).extend(iface)
+            _write_zone(f, grid, d, members, zone_markers)
+
+
+def _block_domains(grid: MultiBlockGrid) -> dict[str, str]:
+    """Block name -> domain, defaulting to fluid for specs without one."""
+    return {
+        name: getattr(spec, "domain", "fluid")
+        for name, spec in grid.topology.block_specs.items()
+    }
+
+
+def _write_zone(
+    f,
+    grid: MultiBlockGrid,
+    d: int,
+    members: set[str],
+    marker_faces: Mapping[str, list[tuple[str, int, int]]],
+) -> None:
+    """Write one zone (NDIME..NMARK) holding the ``members`` blocks.
+
+    Points are the zone's own global DOFs renumbered densely in global order,
+    so an all-blocks zone reproduces the global numbering exactly.
+    """
+    nodes = grid.global_nodes
+    block_names = list(grid.topology.block_specs.keys())
+    dof_maps = [
+        grid.block_dof_maps[bi] for bi, n in enumerate(block_names) if n in members
+    ]
+    used = np.unique(np.concatenate([m.reshape(-1) for m in dof_maps]))
+    remap = np.full(len(nodes), -1, dtype=np.int64)
+    remap[used] = np.arange(len(used))
+
+    elements = _gather_volume_elements(grid, d, dof_maps)
     marker_elements = {
         name: _gather_marker_elements(grid, faces, d)
         for name, faces in marker_faces.items()
@@ -72,23 +167,22 @@ def export_su2(
     etype = _VTK_QUAD if d == 2 else _VTK_HEXAHEDRON
     btype = _VTK_LINE if d == 2 else _VTK_QUAD
 
-    with open(path, "w") as f:
-        f.write(f"NDIME= {d}\n")
+    f.write(f"NDIME= {d}\n")
 
-        f.write(f"NPOIN= {len(nodes)}\n")
-        for p in nodes:
-            f.write(" ".join(f"{c:.16g}" for c in p) + "\n")
+    f.write(f"NPOIN= {len(used)}\n")
+    for p in nodes[used]:
+        f.write(" ".join(f"{c:.16g}" for c in p) + "\n")
 
-        f.write(f"NELEM= {len(elements)}\n")
-        for conn in elements:
-            f.write(f"{etype} " + " ".join(str(i) for i in conn) + "\n")
+    f.write(f"NELEM= {len(elements)}\n")
+    for conn in remap[elements]:
+        f.write(f"{etype} " + " ".join(str(i) for i in conn) + "\n")
 
-        f.write(f"NMARK= {len(marker_elements)}\n")
-        for name, elems in marker_elements.items():
-            f.write(f"MARKER_TAG= {name}\n")
-            f.write(f"MARKER_ELEMS= {len(elems)}\n")
-            for conn in elems:
-                f.write(f"{btype} " + " ".join(str(i) for i in conn) + "\n")
+    f.write(f"NMARK= {len(marker_elements)}\n")
+    for name, elems in marker_elements.items():
+        f.write(f"MARKER_TAG= {name}\n")
+        f.write(f"MARKER_ELEMS= {len(elems)}\n")
+        for conn in remap[elems]:
+            f.write(f"{btype} " + " ".join(str(i) for i in conn) + "\n")
 
 
 def _resolve_markers(
@@ -115,10 +209,13 @@ def _block_dof_map(grid: MultiBlockGrid, block_name: str) -> np.ndarray:
     return grid.block_dof_maps[bi]
 
 
-def _gather_volume_elements(grid: MultiBlockGrid, d: int) -> np.ndarray:
-    """Collect all cells of all blocks as (n_cells, 2**d) VTK-ordered indices."""
+def _gather_volume_elements(
+    grid: MultiBlockGrid, d: int, dof_maps: Iterable[np.ndarray] | None = None
+) -> np.ndarray:
+    """Collect the cells of ``dof_maps`` (default: every block) as
+    (n_cells, 2**d) VTK-ordered global indices."""
     per_block = []
-    for dof_map in grid.block_dof_maps:
+    for dof_map in grid.block_dof_maps if dof_maps is None else dof_maps:
         conn = _block_cells(dof_map, d)
         _fix_orientation(grid.global_nodes, conn, d)
         per_block.append(conn)

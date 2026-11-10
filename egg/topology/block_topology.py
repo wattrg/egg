@@ -26,6 +26,7 @@ from egg.core.types import Block, MultiBlockGrid
 from egg.errors import EggValidationError
 
 __all__ = [
+    "DOMAINS",
     "Corner",
     "BlockSpec",
     "FaceSpec",
@@ -37,6 +38,12 @@ __all__ = [
     "ParallelWalkWarning",
     "BlockTopology",
 ]
+
+
+#: Physical domain a block belongs to. ``"fluid"`` is the default; a grid that
+#: mixes both is a conjugate (fluid + solid) grid whose cross-domain interfaces
+#: stay node-conforming and are split per domain only at export time.
+DOMAINS: tuple[str, ...] = ("fluid", "solid")
 
 
 class ParallelWalkWarning(UserWarning):
@@ -80,6 +87,14 @@ class BlockSpec:
     name: str
     corner_names: tuple[str, ...]  # 2**d names in product((0,1), repeat=d) order
     resolutions: tuple[int, ...]  # cells per axis: (n0, ..., n_{d-1})
+    domain: str = "fluid"  # one of DOMAINS
+
+    def __post_init__(self):
+        if self.domain not in DOMAINS:
+            raise ValueError(
+                f"Block '{self.name}' domain must be one of {DOMAINS}, "
+                f"got {self.domain!r}"
+            )
 
     @property
     def logical_shape(self) -> tuple[int, ...]:
@@ -575,6 +590,35 @@ class BlockTopology:
             global_node_count=global_node_count,
             free_mask=free_mask,
         )
+
+    @property
+    def block_domains(self) -> dict[str, str]:
+        """Block name -> physical domain (``"fluid"`` / ``"solid"``)."""
+        return {name: spec.domain for name, spec in self.block_specs.items()}
+
+    @property
+    def domains(self) -> tuple[str, ...]:
+        """The domains present in this topology, in :data:`DOMAINS` order."""
+        present = {spec.domain for spec in self.block_specs.values()}
+        return tuple(dom for dom in DOMAINS if dom in present)
+
+    def domain_interfaces(self) -> list[tuple[FaceSpec, str]]:
+        """Block faces on an interface between two different domains.
+
+        Each cross-domain connection contributes both of its faces, as
+        ``(face, other_domain)`` — ``face`` belongs to the block on one side and
+        ``other_domain`` is the domain across it. The interface itself is
+        node-conforming (it is an ordinary shared face of the topology); this
+        only identifies where a per-domain export must place interface markers.
+        """
+        out: list[tuple[FaceSpec, str]] = []
+        for conn in self.interface_connections:
+            da = self.block_specs[conn.face_a.block_name].domain
+            db = self.block_specs[conn.face_b.block_name].domain
+            if da != db:
+                out.append((conn.face_a, db))
+                out.append((conn.face_b, da))
+        return out
 
     def _get_shared_face_set(self) -> set[tuple[str, int, int]]:
         """Return set of (block_name, axis, side) tuples for all shared faces."""
