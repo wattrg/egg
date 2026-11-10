@@ -154,6 +154,14 @@ class Seam:
     a-tangential slot ``m`` lands on b-tangential slot ``perm[m]``, reversed
     when ``flips[m]``. ``elim`` flags the face-lattice indices where the
     exact-C1 S/T elimination is active (fans switch it off).
+
+    ``split`` marks a seam between blocks of different physical domains
+    (fluid/solid, see :meth:`~egg.topology.builder.TopologyBuilder.add_block`):
+    it stays C0 (shared, watertight controls) but carries no C1 coupling —
+    no S/T elimination, no fan or C2 penalty — so each domain's net is free
+    to change spacing and direction across the material interface. When its
+    nodes ride one geometry entity it also acts as a wall for BOTH sides
+    (see :attr:`ControlTopology.wall_seam_faces`).
     """
 
     a: int
@@ -172,6 +180,7 @@ class Seam:
     # default keeps the dataclass valid before that fill.
     elim: np.ndarray | None = field(default=None, repr=False)
     fan: np.ndarray | None = field(default=None, repr=False)
+    split: bool = False
 
     def map_tang(self, j: tuple[int, ...]) -> tuple[int, ...]:
         """Side-a face-lattice index -> side-b index."""
@@ -433,6 +442,10 @@ class ControlTopology:
     wall_faces: dict[tuple[int, int, int], GeometryEntity] = field(default_factory=dict)
     # sliding root col -> entity
     root_entity: dict[int, GeometryEntity] = field(default_factory=dict)
+    # Faces of split (cross-domain) seams that ride a geometry entity: walls
+    # on both sides (in ``wall_faces``), so their Boolean-sum offset projects
+    # onto the entity instead of staying zero like an ordinary seam's.
+    wall_seam_faces: set = field(default_factory=set)
     axis_params: list = field(default_factory=list)  # per block, per axis node params
     # Optional exact-reproduction layer: the per-node difference between the
     # grid the net was fitted to and the net evaluation, at the CURRENT
@@ -544,6 +557,27 @@ class ControlTopology:
         for bi, block in enumerate(grid.blocks):
             block.nodes[...] = grid.global_nodes[grid.block_dof_maps[bi]]
         return True
+
+
+def _seam_face_set(seams) -> set:
+    """Every ``(block, axis, side)`` face that is one side of a seam."""
+    return {(s.a, s.axis_a, s.side_a) for s in seams} | {
+        (s.b, s.axis_b, s.side_b) for s in seams
+    }
+
+
+def _b_zero_faces(topo: ControlTopology) -> set:
+    """Seam faces whose Boolean-sum offset is identically zero (pure spline).
+
+    All seams except split seams riding a geometry entity, which are walls
+    on both sides and project like outer walls do.
+    """
+    return _seam_face_set(topo.seams) - set(topo.wall_seam_faces)
+
+
+def _block_domain_of(grid, bi: int) -> str:
+    name = list(grid.topology.block_specs.keys())[bi]
+    return getattr(grid.topology.block_specs[name], "domain", "fluid")
 
 
 def _touches_outer(sym: tuple, ctrl_shapes: list, seam_faces: set) -> bool:
@@ -1130,10 +1164,15 @@ def build_control_topology(
             tang_shape_a=tang_a,
             tang_shape_b=tang_b,
         )
-        s.elim = np.full(tang_a, bool(c1))
+        s.split = _block_domain_of(grid, s.a) != _block_domain_of(grid, s.b)
+        s.elim = np.full(tang_a, bool(c1) and not s.split)
         s.fan = np.zeros(tang_a, dtype=bool)
         seams.append(s)
     _fan_mask(grid, seams, ctrl_shapes)
+    for s in seams:
+        if s.split:  # C0 only: no fan C1 penalty either
+            assert s.fan is not None
+            s.fan[...] = False
 
     # Per-block encodings (S/T tensor composition), then the signed union-find.
     seams_by_face: list[dict] = [dict() for _ in range(nb)]
@@ -1205,15 +1244,18 @@ def build_control_topology(
     # it tangential columns and reproject per iteration); T-carrying roots and
     # mixed-entity roots stay fixed (positions slide, tangent rows do not —
     # the corner/wall window owns the direction there).
-    seam_faces = {(s.a, s.axis_a, s.side_a) for s in seams} | {
-        (s.b, s.axis_b, s.side_b) for s in seams
-    }
-    wall_faces = detect_control_walls(grid, seam_faces) if walls else {}
+    seam_faces = _seam_face_set(seams)
+    split_faces = _seam_face_set([s for s in seams if s.split])
+    # Split seams are candidate walls: a fluid/solid interface lying on a CAD
+    # entity rides it from both sides, exactly like an outer wall.
+    wall_faces = detect_control_walls(grid, seam_faces - split_faces) if walls else {}
+    wall_seam_faces = {f for f in wall_faces if f in seam_faces}
+    zero_faces = seam_faces - wall_seam_faces
     root_free = np.ones(n_roots, dtype=bool)
     root_ent_sets: dict[int, set] = {}
     root_hard_fixed = np.zeros(n_roots, dtype=bool)
     for sym in all_syms:
-        faces = _outer_faces(sym, ctrl_shapes, seam_faces)
+        faces = _outer_faces(sym, ctrl_shapes, zero_faces)
         if not faces:
             continue
         r, _ = uf.find(sym)
@@ -1339,7 +1381,7 @@ def build_control_topology(
         delta[bmask] = (X0 - Xs)[bmask]
         for k in range(d):
             for side in (0, 1):
-                if (bi, k, side) in seam_faces:
+                if (bi, k, side) in zero_faces:
                     delta[_face_slab(k, side, node_shape)] = 0.0
         b_fields.append(_tfi_apply(node_shape, delta, bmask))
         if ctrl_shapes[bi] != ctrl_shapes_in[bi]:
@@ -1378,6 +1420,7 @@ def build_control_topology(
         fit_residual=fit_residual,
         wall_faces=wall_faces,
         root_entity=root_entity,
+        wall_seam_faces=wall_seam_faces,
         axis_params=axis_params,
     )
 
@@ -1388,13 +1431,12 @@ def wall_b_field(topo: ControlTopology, bi: int, X0: np.ndarray) -> np.ndarray:
     Wall faces take the projection of the spline boundary onto their entity
     (the boundary rides the CAD exactly while the controls slide); other
     outer faces keep the initial exact boundary ``X0``; seam faces stay zero
-    (S/T owns cross-seam continuity).
+    (S/T owns cross-seam continuity) except wall seams (split seams on CAD),
+    which project like walls — identically from both sides.
     """
     d = topo.d
     node_shape = tuple(topo.grid.blocks[bi].logical_shape)
-    seam_faces = {(s.a, s.axis_a, s.side_a) for s in topo.seams} | {
-        (s.b, s.axis_b, s.side_b) for s in topo.seams
-    }
+    seam_faces = _b_zero_faces(topo)
     Xs = topo.cmaps[bi].prolong(topo.block_C(bi))
     exact = np.asarray(X0, dtype=float).copy()
     for k in range(d):
@@ -1496,9 +1538,7 @@ def resample_block(
     )
     Xs = cmap.prolong(topo.block_C(bi))
 
-    seam_faces = {(s.a, s.axis_a, s.side_a) for s in topo.seams} | {
-        (s.b, s.axis_b, s.side_b) for s in topo.seams
-    }
+    seam_faces = _b_zero_faces(topo)
     delta = np.zeros(node_shape + (d,))
     bmask = boundary_ctrl_mask(node_shape)
     # Interpolate the stored correction's boundary values at the new
@@ -1793,6 +1833,8 @@ def _c2_rows(
     d = topo.d
     rows = []
     for s in topo.seams:
+        if s.split:  # no derivative coupling across a material interface
+            continue
         La = float(topo.grid.blocks[s.a].logical_shape[s.axis_a] - 1)
         Lb = float(topo.grid.blocks[s.b].logical_shape[s.axis_b] - 1)
         d2a = _face_derivative_rows(topo.cmaps[s.a], s.axis_a, s.side_a, 2) / La**2
@@ -1931,9 +1973,7 @@ def _smooth_rows(topo: ControlTopology, *, reduced: bool = True):
     """
     d = topo.d
     C = np.asarray(topo.R @ topo.q).reshape(-1, d)
-    seam_faces = {(s.a, s.axis_a, s.side_a) for s in topo.seams} | {
-        (s.b, s.axis_b, s.side_b) for s in topo.seams
-    }
+    seam_faces = _b_zero_faces(topo)  # wall seams follow the CAD like walls
     col_parts: list = []
     coef_parts: list = []
     for bi, cs in enumerate(topo.ctrl_shapes):

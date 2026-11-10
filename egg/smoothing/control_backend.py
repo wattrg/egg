@@ -554,9 +554,11 @@ def _attach_slide_wire(topo, wire: dict) -> None:
         )
     wire["wall_faces"] = wall_list
 
-    seam_faces = {(s.a, s.axis_a, s.side_a) for s in topo.seams} | {
-        (s.b, s.axis_b, s.side_b) for s in topo.seams
-    }
+    # Wall seams (split seams riding CAD) are flagged as walls, not seams: the
+    # device projects them like outer walls, identically from both sides.
+    from egg.smoothing.control_topology import _b_zero_faces
+
+    seam_faces = _b_zero_faces(topo)
     seam_flags = []
     for bi in range(len(grid.blocks)):
         fl = np.zeros(2 * d, dtype=np.int32)
