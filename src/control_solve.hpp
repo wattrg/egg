@@ -208,6 +208,37 @@ inline void frame_member_move_kernel(sycl::queue& q,
     });
 }
 
+/// Per wall net, over every block-logical node: the effective Boolean-sum
+/// offset of the current fine field, b_eff = X - Xs (`Xs` the pure spline
+/// field, both in the structured store). Evaluating the net with b_eff
+/// reproduces X exactly, including the linearized db/dC corrections the GN
+/// steps applied on top of the stored b.
+template <int D>
+inline void frame_b_eff_kernel(
+  sycl::queue& q, const ControlNetMetaT<D>& meta, const real* X, const real* Xs, real* b_eff)
+{
+    const ControlNetMetaT<D> m = meta;
+    q.parallel_for(sycl::range<1>(static_cast<std::size_t>(m.n_nodes)), [=](sycl::id<1> idx) {
+        const int f = static_cast<int>(idx[0]);
+        int logical[D];
+        control_detail::unravel<D>(f, m.node_shape, logical);
+        const auto slot = static_cast<std::size_t>(control_detail::node_slot<D>(m, logical));
+        for (int c = 0; c < D; ++c) {
+            b_eff[(static_cast<std::size_t>(f) * D) + c] = X[(slot * D) + c] - Xs[(slot * D) + c];
+        }
+    });
+}
+
+/// out = a + alpha * (b - a).
+inline void vec_lerp_kernel(
+  sycl::queue& q, std::size_t n, const real* a, const real* b, real alpha, real* out)
+{
+    q.parallel_for(sycl::range<1>(n), [=](sycl::id<1> idx) {
+        const std::size_t i = idx[0];
+        out[i] = a[i] + (alpha * (b[i] - a[i]));
+    });
+}
+
 /// Per wall net, over every block-logical node: the boundary delta of the b
 /// re-extension (proj(spline) - spline on wall faces, X0 - spline on other
 /// outer faces, zero on seams and in the interior), plus the frozen -n̂n̂ᵀ
@@ -336,6 +367,10 @@ struct ControlReport {
     /// Energy injected by each frame rebuild (reprojection + b re-extension)
     /// relative to the previously accepted state — the ratchet's raw signal.
     std::vector<real> frame_jumps;
+    /// Damping accepted by each frame rebuild (1 = the full frame; 0 = every
+    /// damped try folded and the frame was skipped — the state stays the last
+    /// accepted one and the GN loop continues in the previous frame).
+    std::vector<real> frame_alphas;
     int iters = 0;
     bool converged = false;
 };
@@ -2023,6 +2058,7 @@ template <int D> class ControlTopoSessionT
               UsmBuffer<int> {q_, g_entry_of_r_.empty() ? std::vector<int> {0} : g_entry_of_r_};
             C_snap_ = UsmBuffer<real> {q_, std::vector<real>(nsd, 0.0_r)};
             b_snap_.resize(nets_.size());
+            b_full_.resize(nets_.size());
             X0_d_.resize(nets_.size());
             seam_d_.resize(nets_.size());
             net_has_wall_.assign(nets_.size(), 0);
@@ -2032,6 +2068,8 @@ template <int D> class ControlTopoSessionT
             for (std::size_t ni = 0; ni < nets_.size(); ++ni) {
                 if (!net_has_wall_[ni]) { continue; }
                 b_snap_[ni] =
+                  UsmBuffer<real> {q_, std::vector<real>(host_.nets[ni].b.size(), 0.0_r)};
+                b_full_[ni] =
                   UsmBuffer<real> {q_, std::vector<real>(host_.nets[ni].b.size(), 0.0_r)};
                 X0_d_[ni] = UsmBuffer<real> {q_, host_.nets[ni].X0};
                 std::vector<int> fl(2 * static_cast<std::size_t>(D), 0);
@@ -2222,13 +2260,19 @@ template <int D> class ControlTopoSessionT
                 // rewrite the reduction values, re-extend b — α-damped and
                 // validity-gated (a frame that folds reverts; total failure
                 // stops at the last valid state).
+                // A skipped frame (every damped try folded) keeps the last
+                // accepted state exactly, so the GN step below still runs in
+                // the previous frame; the next iteration retries the frame
+                // once the interior has relaxed. (Stopping here instead made
+                // every later chunk fail the same rebuild: a dead stage.)
                 const real e_prev = e0;
-                if (!rebuild_frame(objective)) { break; }
+                const real fa = rebuild_frame(objective);
                 reduce_energy_mindet<D>(q_, es_, X_, scal_.data(), scal_.data() + 1, objective);
                 download(2, s);
                 e0 = s[0] + pen_energy_current();
                 md0 = s[1];
                 rep.frame_jumps.push_back(e0 - e_prev);
+                rep.frame_alphas.push_back(fa);
             }
             // Reduced gradient qG = Rᵀ(M + db/dC)ᵀ g + penalty terms.
             control_sample_g_kernel<D>(q_, es_, X_, z_samples_.data(), objective);
@@ -2405,7 +2449,7 @@ template <int D> class ControlTopoSessionT
         if (has_slide_) {
             // Closing frame so the reported state ends exactly on the CAD
             // (same damping/gate as the per-iteration frames).
-            rebuild_frame(objective);
+            rep.frame_alphas.push_back(rebuild_frame(objective));
         }
         q_.wait();
         return rep;
@@ -2671,7 +2715,8 @@ template <int D> class ControlTopoSessionT
     UsmBuffer<int> g_entry_of_r_d_;
     UsmBuffer<real> fp_buf_;               // per root: foot then pos (2D reals)
     UsmBuffer<real> C_snap_;               // frame-base / revert snapshot
-    std::vector<UsmBuffer<real>> b_snap_;  // per wall net, revert snapshot
+    std::vector<UsmBuffer<real>> b_snap_;  // per wall net, effective b of the accepted state
+    std::vector<UsmBuffer<real>> b_full_;  // per wall net, b of the full (undamped) frame
     std::vector<UsmBuffer<real>> X0_d_;    // per net (wall nets only)
     std::vector<UsmBuffer<int>> seam_d_;   // per net, 2*D outer-face flags
     std::vector<std::uint8_t> net_has_wall_;
@@ -2750,12 +2795,24 @@ template <int D> class ControlTopoSessionT
 
     /// One frozen-frame rebuild, fully device-resident: reproject the
     /// sliding roots and rewrite the reduction values (frame_slide_kernel),
-    /// then walk the damped move (frame_member_move_kernel + per-net wall
-    /// delta / b kernels) under the codebase validity gate — one 2-scalar
-    /// download per damping try is the only host traffic. Returns false
-    /// when even the smallest damped move folds; the previous (valid)
-    /// state is restored from the device snapshots.
-    template <class Obj> bool rebuild_frame(Obj objective)
+    /// build the full frame (frame_member_move_kernel + per-net wall delta / b
+    /// kernels), then walk a damping ladder under the codebase validity gate
+    /// — one 2-scalar download per try is the only host traffic.
+    ///
+    /// The damped state is a blend of the WHOLE frame, not only of the
+    /// control move: C(α) = C_acc + α ΔC and b(α) = b_eff + α (b_full − b_eff),
+    /// where b_eff = X_acc − M C_acc is the offset that reproduces the
+    /// accepted fine field exactly (it carries the linearized db/dC the GN
+    /// steps applied since the last frame). So X(α) = X_acc + α (X_full −
+    /// X_acc): continuous in α, and α → 0 recovers the accepted (valid) grid.
+    /// Damping only C while always re-extending b in full could not shrink
+    /// the b part of a frame jump, which on thin wall layers in tight bends
+    /// is the part that folds. A partial frame leaves the remainder of the
+    /// gap to the next frame, which re-projects from scratch.
+    ///
+    /// Returns the accepted α, or 0 when every try folds — then C/b are set
+    /// so the fine field is exactly the accepted state again.
+    template <class Obj> real rebuild_frame(Obj objective)
     {
         const std::size_t nsd = n_stack_ * static_cast<std::size_t>(D);
         frame_slide_kernel<D>(q_,
@@ -2775,38 +2832,66 @@ template <int D> class ControlTopoSessionT
                               fp_buf_.data(),
                               r_coef_.data(),
                               g_coef_.data());
-        // Snapshot the pre-frame state (device-to-device) for damping/revert.
+        // Snapshot the accepted state: C, and per wall net the effective
+        // offset b_eff = X_acc - M C_acc (X_ holds the accepted field).
         q_.memcpy(C_snap_.data(), C_.data(), nsd * sizeof(real));
+        eval_all(C_.data(), false, corr_.data(), /*bcast=*/false);
         for (std::size_t ni = 0; ni < nets_.size(); ++ni) {
             if (net_has_wall_[ni]) {
-                q_.memcpy(b_snap_[ni].data(),
+                frame_b_eff_kernel<D>(q_, nets_[ni].meta, X_, corr_.data(), b_snap_[ni].data());
+            }
+        }
+        // The full frame: move the sliding members, re-extend b against it.
+        frame_member_move_kernel<D>(q_,
+                                    n_members_,
+                                    sl_members_.data(),
+                                    sl_mem_root_.data(),
+                                    sl_mem_coef_.data(),
+                                    fp_buf_.data(),
+                                    1.0_r,
+                                    C_.data());
+        // Pure spline field for the wall deltas (the delta kernel reads
+        // owner slots only, so no halo broadcast is needed here).
+        eval_all(C_.data(), false, corr_.data(), /*bcast=*/false);
+        for (std::size_t ni = 0; ni < nets_.size(); ++ni) {
+            if (net_has_wall_[ni]) {
+                rebuild_wall_b(ni, corr_.data());
+                q_.memcpy(b_full_[ni].data(),
                           nets_[ni].b.data(),
                           nets_[ni].b.size() * sizeof(real));
             }
         }
         std::array<real, 8> s {};
-        for (const real alpha : {1.0_r, 0.5_r, 0.25_r}) {
-            q_.memcpy(C_.data(), C_snap_.data(), nsd * sizeof(real));
-            frame_member_move_kernel<D>(q_,
-                                        n_members_,
-                                        sl_members_.data(),
-                                        sl_mem_root_.data(),
-                                        sl_mem_coef_.data(),
-                                        fp_buf_.data(),
+        constexpr std::array<real, 7> kLadder {
+          1.0_r, 0.5_r, 0.25_r, 0.125_r, 0.0625_r, 0.03125_r, 0.015625_r};
+        for (const real alpha : kLadder) {
+            if (alpha != 1.0_r) {
+                q_.memcpy(C_.data(), C_snap_.data(), nsd * sizeof(real));
+                frame_member_move_kernel<D>(q_,
+                                            n_members_,
+                                            sl_members_.data(),
+                                            sl_mem_root_.data(),
+                                            sl_mem_coef_.data(),
+                                            fp_buf_.data(),
+                                            alpha,
+                                            C_.data());
+                for (std::size_t ni = 0; ni < nets_.size(); ++ni) {
+                    if (net_has_wall_[ni]) {
+                        vec_lerp_kernel(q_,
+                                        nets_[ni].b.size(),
+                                        b_snap_[ni].data(),
+                                        b_full_[ni].data(),
                                         alpha,
-                                        C_.data());
-            // Pure spline field for the wall deltas (the delta kernel reads
-            // owner slots only, so no halo broadcast is needed here).
-            eval_all(C_.data(), false, corr_.data(), /*bcast=*/false);
-            for (std::size_t ni = 0; ni < nets_.size(); ++ni) {
-                if (net_has_wall_[ni]) { rebuild_wall_b(ni, corr_.data()); }
+                                        nets_[ni].b.data());
+                    }
+                }
             }
             eval_all(C_.data(), true, X_);
             reduce_energy_mindet<D>(q_, es_, X_, scal_.data(), scal_.data() + 1, objective);
             download(2, s);
-            if (objective.accept_mindet(s[1])) { return true; }
+            if (objective.accept_mindet(s[1])) { return alpha; }
         }
-        // Even the smallest damped move folds: restore the previous state.
+        // Even the smallest damped move folds: restore the accepted state.
         q_.memcpy(C_.data(), C_snap_.data(), nsd * sizeof(real));
         for (std::size_t ni = 0; ni < nets_.size(); ++ni) {
             if (net_has_wall_[ni]) {
@@ -2817,7 +2902,7 @@ template <int D> class ControlTopoSessionT
         }
         eval_all(C_.data(), true, X_);
         q_.wait();
-        return false;
+        return 0.0_r;
     }
 };
 

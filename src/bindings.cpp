@@ -1430,6 +1430,8 @@ class CppStructuredSweepSession
                 to_f64(rep.pcg_relres.data(), static_cast<py::ssize_t>(rep.pcg_relres.size()));
               out["frame_jumps"] =
                 to_f64(rep.frame_jumps.data(), static_cast<py::ssize_t>(rep.frame_jumps.size()));
+              out["frame_alphas"] =
+                to_f64(rep.frame_alphas.data(), static_cast<py::ssize_t>(rep.frame_alphas.size()));
               out["iters"] = rep.iters;
               out["converged"] = rep.converged;
               return out;
@@ -1651,7 +1653,9 @@ PYBIND11_MODULE(cpp_core, m)
            "normal fine-node motion and the per-frame b re-extension ratchets.\n"
            "Returns {energies, mindets, alphas, frame_jumps, iters, converged} —\n"
            "the semantics mirror egg.smoothing.control_ref.run_control_ref;\n"
-           "frame_jumps is the energy injected by each frame rebuild.")
+           "frame_jumps is the energy injected by each frame rebuild; frame_alphas\n"
+           "the damping each rebuild accepted (0 = skipped, state unchanged; the\n"
+           "last entry is the closing frame).")
       .def("get_C",
            &CppStructuredSweepSession::get_C,
            "Download the full control lattice, flat (n_ctrl*dim,).")

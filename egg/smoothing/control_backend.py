@@ -860,6 +860,7 @@ def run_control_topo(
         return False
 
     energies, mindets, alphas, frame_jumps = [], [], [], []
+    frame_alphas: list[float] = []
     iters = 0
     if not any_ortho:
         # Plain run, or sliding with the in-session C++ frame loop.
@@ -868,6 +869,7 @@ def run_control_topo(
         mindets = list(rep["mindets"])
         alphas = list(rep["alphas"])
         frame_jumps = list(rep.get("frame_jumps", []))
+        frame_alphas = list(rep.get("frame_alphas", []))
         iters = int(rep["iters"])
         sync_q_from_device()
         if cxx_frames:
@@ -964,6 +966,7 @@ def run_control_topo(
         "mindets": mindets,
         "alphas": alphas,
         "frame_jumps": frame_jumps,
+        "frame_alphas": frame_alphas,
         "final_fine_energy": final_fine_energy,
         "final_mindet": final_mindet,
         "iters": iters,

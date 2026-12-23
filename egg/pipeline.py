@@ -1363,6 +1363,7 @@ class ControlPointSmoother(Stage):
                     "iters": done_outer,
                     "converged": bool(ctrl_rep["converged"]),
                     "frame_jumps": list(ctrl_rep.get("frame_jumps", [])),
+                    "frame_alphas": list(ctrl_rep.get("frame_alphas", [])),
                 },
             )
             if md_c > 0.0 and (best is None or e_c <= best[0]):
