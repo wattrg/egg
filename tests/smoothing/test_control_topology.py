@@ -649,3 +649,25 @@ def test_smooth_weight_straightens_interior_lines():
         qflat = topo.q.reshape(-1)
         bows[w] = max(abs(float(rowv @ qflat)) for rowv in _smooth_rows(topo))
     assert bows[10.0] < bows[0.0]
+
+
+def test_end_mu_uses_end_cell_parameter_width():
+    """mu scales the end derivative to the seam-adjacent cell's physical size:
+    uniform params reproduce the per-cell-index factor, chord params use the
+    actual end cell width (so exact C1 is spacing-continuous across a seam
+    between chord-fitted blocks)."""
+    from egg.smoothing.control_topology import _end_mu
+
+    n_ctrl, p, cells = 8, 2, 20
+    uni = np.linspace(0.0, 1.0, cells + 1)
+    for side in (0, 1):
+        assert np.isclose(
+            _end_mu(n_ctrl, p, side, cells, params=uni), _end_mu(n_ctrl, p, side, cells)
+        )
+    graded = np.linspace(0.0, 1.0, cells + 1) ** 1.5  # fine at 0, coarse at 1
+    base = _end_mu(n_ctrl, p, 0, cells)
+    assert np.isclose(_end_mu(n_ctrl, p, 0, cells, params=graded), base * cells * graded[1])
+    assert np.isclose(
+        _end_mu(n_ctrl, p, 1, cells, params=graded),
+        _end_mu(n_ctrl, p, 1, cells) * cells * (graded[-1] - graded[-2]),
+    )

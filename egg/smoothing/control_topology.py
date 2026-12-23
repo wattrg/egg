@@ -201,13 +201,25 @@ class Seam:
 
 
 def _end_mu(
-    n_ctrl: int, degree: int, side: int, cells: int, knots: np.ndarray | None = None
+    n_ctrl: int,
+    degree: int,
+    side: int,
+    cells: int,
+    knots: np.ndarray | None = None,
+    params: np.ndarray | None = None,
 ) -> float:
-    """Derivative factor of the clamped basis at a face, per global cell index.
+    """Derivative factor of the clamped basis at a face, per seam-adjacent cell.
 
     ``dX/du`` at a clamped end is ``(degree/Delta_end) (P_face - P_next)``;
-    dividing by the block's cell count across the seam expresses it per global
-    cell index, which is the CFD-relevant continuity scale. ``knots`` must be
+    multiplying by the parameter width of the cell next to the face gives
+    that cell's physical spacing, so equal ``mu (S - Q)`` on both sides
+    means the two cells touching the seam have equal size — the
+    CFD-relevant continuity. ``params`` are the axis's node parameters; with
+    uniform parameters (or ``None``) the width is ``1/cells``. With
+    chord-fitted parameters the end cell's width differs from ``1/cells``,
+    and using ``1/cells`` there forces a spacing jump of
+    ``(cells_a du_a) / (cells_b du_b)`` at every seam, which then compounds
+    across stages that re-fit to the previous stage's grid. ``knots`` must be
     the axis's actual knot vector when it is not clamped-uniform.
     """
     U = clamped_knots(n_ctrl, degree) if knots is None else np.asarray(knots, float)
@@ -215,7 +227,13 @@ def _end_mu(
         delta = float(U[degree + 1])
     else:
         delta = 1.0 - float(U[n_ctrl - 1])
-    return (degree / delta) / float(cells)
+    width = 1.0 / float(cells)
+    if params is not None:
+        u = np.asarray(params, dtype=float)
+        w = float(u[1] - u[0]) if side == 0 else float(u[-1] - u[-2])
+        if w > 0.0:
+            width = w
+    return (degree / delta) * width
 
 
 def _match_faces(grid) -> list[dict]:
@@ -1157,10 +1175,20 @@ def build_control_topology(
             perm=r["perm"],
             flips=r["flips"],
             mu_a=_end_mu(
-                na, degree, r["side_a"], nsa - 1, knots=axis_knots[r["a"]][r["axis_a"]]
+                na,
+                degree,
+                r["side_a"],
+                nsa - 1,
+                knots=axis_knots[r["a"]][r["axis_a"]],
+                params=axis_params[r["a"]][r["axis_a"]],
             ),
             mu_b=_end_mu(
-                nbv, degree, r["side_b"], nsb - 1, knots=axis_knots[r["b"]][r["axis_b"]]
+                nbv,
+                degree,
+                r["side_b"],
+                nsb - 1,
+                knots=axis_knots[r["b"]][r["axis_b"]],
+                params=axis_params[r["b"]][r["axis_b"]],
             ),
             tang_shape_a=tang_a,
             tang_shape_b=tang_b,
