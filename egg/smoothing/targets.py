@@ -101,8 +101,17 @@ class BoundaryLayerTarget:
         the far field is isotropic.
     max_height : float, optional
         Clamp on ``s_n``.
-    tangential_spacing : float, optional
+    tangential_spacing : float or "local", optional
         Wall-tangential target spacing ``s_t`` (defaults to ``interior_spacing``).
+        ``"local"`` takes ``s_t`` per wall column from the CURRENT width of
+        the cell's wall-row edge (frozen when the sweep context is built, like
+        the wall frames), so under the scale-invariant shape metric the layer
+        heights come out at their absolute values (``first_height`` really is
+        the first height) whatever the along-wall spacing, and the target is
+        continuous across wall-block seams instead of jumping between the
+        blocks' mean spacings. Unless ``interior_spacing`` is given, the
+        wall-normal cap is the same local width (isotropic far cells).
+        ``local_fallback`` is the constant used where no width is available.
     k_offset : int
         Added to the layer index; lets a neighbouring block continue the
         clustering profile of a wall block across their shared interface
@@ -142,7 +151,19 @@ class BoundaryLayerTarget:
         k_offset=0,
         boundary_shear=None,
         det_scale=None,
+        local_fallback=None,
     ):
+        self.local_tangential = (
+            isinstance(tangential_spacing, str) and tangential_spacing == "local"
+        )
+        if isinstance(tangential_spacing, str) and not self.local_tangential:
+            raise ValueError(
+                f"tangential_spacing must be a float or 'local', got {tangential_spacing!r}"
+            )
+        # Local mode: the cap follows the local width unless pinned.
+        self._local_cap = self.local_tangential and interior_spacing is None
+        if self.local_tangential:
+            tangential_spacing = local_fallback
         if interior_spacing is None and tangential_spacing is None:
             raise ValueError(
                 "give at least one of interior_spacing / tangential_spacing"
@@ -197,7 +218,7 @@ class BoundaryLayerTarget:
         else:
             self._k_iso = max(1, self.n_layers)
 
-    def normal_spacing(self, k: int) -> float:
+    def normal_spacing(self, k: int, cap: float | None = None) -> float:
         """Wall-normal target spacing at layer index ``k``.
 
         The geometric profile is capped at ``interior_spacing`` (and
@@ -205,16 +226,41 @@ class BoundaryLayerTarget:
         interior spacing over another ``n_layers``, so a band whose growth
         never reaches the cap (e.g. uniform layers, growth 1.0) still hands
         over to the far field instead of demanding its layer height through
-        the whole block and collapsing the band.
+        the whole block and collapsing the band. ``cap`` overrides
+        ``interior_spacing`` (the local-width cap of ``tangential_spacing="local"``).
         """
+        interior = self.interior_spacing if cap is None else float(cap)
         s_geo = self.first_height * self.growth**k
         if self.max_height is not None:
             s_geo = min(s_geo, self.max_height)
-        s = min(s_geo, self.interior_spacing)
+        s = min(s_geo, interior)
         if k > self.n_layers:
             w = _smoothstep((k - self.n_layers) / max(self.n_layers, 1))
-            s = ((1.0 - w) * s) + (w * self.interior_spacing)
+            s = ((1.0 - w) * s) + (w * interior)
         return s
+
+    def _local_width(self, block, cell_base) -> float | None:
+        """Current length of the cell column's wall-row edge (2D)."""
+        X = block.nodes
+        d = X.ndim - 1
+        if d != 2:
+            return None  # TODO(3D): one width per tangential axis
+        other = 1 - self.wall_axis
+        n_t = block.logical_shape[other]
+        j = min(max(int(cell_base[other]), 0), n_t - 2)
+        idx0 = [0, 0]
+        idx0[self.wall_axis] = (
+            0 if self.wall_side == 0 else block.logical_shape[self.wall_axis] - 1
+        )
+        idx1 = list(idx0)
+        idx0[other], idx1[other] = j, j + 1
+        w = float(
+            np.linalg.norm(
+                np.asarray(X[tuple(idx1)], dtype=float)
+                - np.asarray(X[tuple(idx0)], dtype=float)
+            )
+        )
+        return w if w > 0.0 else None
 
     def _layer_index(self, block, cell_base) -> int:
         """Off-wall layer index of a cell (plus ``k_offset``)."""
@@ -287,8 +333,15 @@ class BoundaryLayerTarget:
     def __call__(self, bi, block, cell_base, corner_offset) -> np.ndarray:
         """Target matrix W for one (cell, corner) sample. Shape (d, d)."""
         k = self._layer_index(block, cell_base)
-        s_n = self.normal_spacing(k)
         s_t = self.tangential_spacing
+        cap = None
+        if self.local_tangential:
+            w_loc = self._local_width(block, cell_base)
+            if w_loc is not None:
+                s_t = w_loc
+                if self._local_cap:
+                    cap = w_loc
+        s_n = self.normal_spacing(k, cap)
 
         self._warm_frames(block)
         anchor = self._wall_anchor(block, cell_base)
@@ -602,10 +655,11 @@ def build_topology_target(
             continue
         bi = block_names.index(face.block_name)
         s_t = spec["tangential_spacing"]
+        face_s_t = _face_tangential_spacing(
+            topology, face.block_name, face.axis, face.side
+        )
         if s_t is None:
-            s_t = _face_tangential_spacing(
-                topology, face.block_name, face.axis, face.side
-            )
+            s_t = face_s_t
         per_block[bi] = BoundaryLayerTarget(
             assoc.entity,
             first_height=spec["first_height"],
@@ -617,6 +671,7 @@ def build_topology_target(
             max_height=spec["max_height"],
             tangential_spacing=s_t,
             det_scale=det_scale,
+            local_fallback=face_s_t,
         )
 
     if blend_neighbours:
@@ -642,11 +697,16 @@ def build_topology_target(
                 n_layers=blt.n_layers,
                 interior_spacing=interior_spacing,
                 max_height=blt.max_height,
-                tangential_spacing=_face_tangential_spacing(
-                    topology, nb[0], nb[1], nb[2]
+                tangential_spacing=(
+                    "local"
+                    if blt.local_tangential
+                    else _face_tangential_spacing(topology, nb[0], nb[1], nb[2])
                 ),
                 k_offset=wall_cells,
                 det_scale=det_scale,
+                local_fallback=_face_tangential_spacing(
+                    topology, nb[0], nb[1], nb[2]
+                ),
             )
 
     if relax_orthogonality:

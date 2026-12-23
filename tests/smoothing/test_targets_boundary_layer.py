@@ -320,3 +320,49 @@ def test_blend_neighbours_off():
     tgt = build_topology_target(topo, blend_neighbours=False)
     names = list(topo.block_specs.keys())
     assert {names[bi] for bi in tgt.per_block} == {"o_s", "o_e", "o_n", "o_w"}
+
+
+def test_local_tangential_spacing_follows_wall_column_width():
+    """tangential_spacing='local': each column's W uses its current wall-row
+    width, so the target aspect s_n/s_t gives the absolute first height on a
+    non-uniform wall distribution (the per-block constant does not)."""
+    spec = dict(
+        first_height=0.01,
+        growth=1.2,
+        n_layers=4,
+        max_height=None,
+        tangential_spacing="local",
+    )
+    topo, grid, tgt, bi, _ = _ring_block(spec)
+    blt = tgt.per_block[bi]
+    assert blt.local_tangential
+    block = grid.blocks[bi]
+    wa, ws = blt.wall_axis, blt.wall_side
+    other = 1 - wa
+    n_t = block.logical_shape[other] - 1
+    row = 0 if ws == 0 else block.logical_shape[wa] - 1
+    k0 = 0 if ws == 0 else block.logical_shape[wa] - 2  # first off-wall cell
+    for j in (0, n_t // 2, n_t - 1):
+        cb = [0, 0]
+        cb[wa], cb[other] = k0, j
+        i0, i1 = [0, 0], [0, 0]
+        i0[wa] = i1[wa] = row
+        i0[other], i1[other] = j, j + 1
+        width = np.linalg.norm(block.nodes[tuple(i1)] - block.nodes[tuple(i0)])
+        W = tgt(bi, block, tuple(cb), (0, 0))
+        cn, ct = np.linalg.norm(W[:, wa]), np.linalg.norm(W[:, other])
+        assert np.isclose(cn / ct, 0.01 / width, rtol=1e-9)
+
+
+def test_local_tangential_spacing_rejects_other_strings():
+    import pytest
+
+    with pytest.raises(ValueError, match="local"):
+        BoundaryLayerTarget(
+            None,
+            first_height=0.01,
+            growth=1.2,
+            wall_axis=0,
+            wall_side=0,
+            tangential_spacing="loc",
+        )

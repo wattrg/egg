@@ -568,9 +568,13 @@ class TopologyBuilder:
         n_layers : int, optional
         max_height : float, optional
             Clamp on the wall-normal spacing.
-        tangential_spacing : float, optional
+        tangential_spacing : float or "local", optional
             Wall-tangential target spacing; defaults to each block's
-            natural face spacing.
+            natural face spacing (a per-block constant, so the shape
+            metric's layer heights scale with the actual along-wall spacing
+            and jump at wall-block seams where the blocks' spacings differ).
+            ``"local"`` uses each wall column's current along-wall width
+            instead (see :class:`~egg.smoothing.targets.BoundaryLayerTarget`).
         n_fixed : int, optional
             Number of near-wall layers to pin at their exact geometric
             heights, consumed by
