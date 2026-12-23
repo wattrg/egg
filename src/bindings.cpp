@@ -1389,7 +1389,8 @@ class CppStructuredSweepSession
                          int pcg_max_iter,
                          double pcg_rtol,
                          bool pcg_forcing,
-                         bool model_db)
+                         bool model_db,
+                         double alpha_max)
     {
         if (phase == "untangle") {
             throw std::invalid_argument(
@@ -1410,6 +1411,7 @@ class CppStructuredSweepSession
               opts.pcg_rtol = static_cast<egg::real>(pcg_rtol);
               opts.pcg_forcing = pcg_forcing;
               opts.model_db = model_db;
+              opts.alpha_max = static_cast<egg::real>(alpha_max);
               const egg::ObjectiveKindT<D> objective = egg::make_objective<D>(phase, 0.0);
               const egg::ControlReport rep = std::visit(
                 [&](auto obj) {
@@ -1635,6 +1637,7 @@ PYBIND11_MODULE(cpp_core, m)
            py::arg("pcg_rtol") = 1e-10,
            py::arg("pcg_forcing") = true,
            py::arg("model_db") = true,
+           py::arg("alpha_max") = 1.0,
            "Run n_outer control-net reduced Gauss-Newton iterations on the\n"
            "resident control state (session must be built with a control wire).\n"
            "Each iteration solves the matrix-free reduced GN system by\n"
@@ -1653,6 +1656,8 @@ PYBIND11_MODULE(cpp_core, m)
            "normal fine-node motion and the per-frame b re-extension ratchets.\n"
            "Returns {energies, mindets, alphas, frame_jumps, iters, converged} —\n"
            "the semantics mirror egg.smoothing.control_ref.run_control_ref;\n"
+           "alpha_max caps every GN step: the line search starts there instead of\n"
+           "at 1 (fixed under-relaxation; clamped to [alpha_min, 1]).\n"
            "frame_jumps is the energy injected by each frame rebuild; frame_alphas\n"
            "the damping each rebuild accepted (0 = skipped, state unchanged; the\n"
            "last entry is the closing frame).")

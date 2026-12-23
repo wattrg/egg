@@ -601,6 +601,7 @@ class CppStructuredSweepSession:
         pcg_rtol: float = 1e-10,
         pcg_forcing: bool = True,
         model_db: bool = True,
+        alpha_max: float = 1.0,
     ) -> dict:
         """Run ``n_outer`` control-net reduced Gauss-Newton iterations on
         the resident control state (requires ``control=`` at construction).
@@ -628,6 +629,10 @@ class CppStructuredSweepSession:
         like free normal fine-node motion and the per-frame b re-extension
         injects energy (the sliding-frame ratchet).
 
+        ``alpha_max`` caps every GN step: the line search starts at it instead
+        of 1, then backtracks as usual — a fixed under-relaxation (slower, each
+        update moves the net and its sliding wall controls less).
+
         Returns a report dict ``{energies, mindets, alphas, frame_jumps,
         iters, converged}`` mirroring
         :func:`egg.smoothing.control_ref.run_control_ref`; ``frame_jumps``
@@ -645,6 +650,7 @@ class CppStructuredSweepSession:
             pcg_rtol=pcg_rtol,
             pcg_forcing=pcg_forcing,
             model_db=model_db,
+            alpha_max=alpha_max,
         )
 
     def get_C(self) -> np.ndarray:

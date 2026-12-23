@@ -107,6 +107,7 @@ class _ControlRunKwargs(TypedDict):
     ortho: ControlOrtho
     ortho_weight: float
     smooth_weight: float
+    alpha_max: float
     directional: dict[str, object] | None
 
 
@@ -1229,8 +1230,11 @@ class ControlPointSmoother(Stage):
         fan_refine: int = 2,
         smooth_weight: float = 10.0,
         directional: Directional | Mapping[str, object] | bool | None = None,
+        step_cap: float = 1.0,
     ) -> None:
         # Store inputs as given; validated together at pipeline start (check).
+        # step_cap: every GN step's line search starts at this α instead of 1
+        # (fixed under-relaxation, 0 < step_cap <= 1).
         self.name = name
         self.omega = omega
         self.report_every = report_every
@@ -1249,6 +1253,7 @@ class ControlPointSmoother(Stage):
         self.fan_refine = fan_refine
         self.smooth_weight = smooth_weight
         self.directional = directional
+        self.step_cap = step_cap
 
     def check(self) -> list[str]:
         who = "ControlPointSmoother"
@@ -1259,6 +1264,12 @@ class ControlPointSmoother(Stage):
             errs += config_errors(Directional, self.directional, f"{who} directional")
         if isinstance(self.chunk, bool) or not isinstance(self.chunk, int) or self.chunk < 1:
             errs.append(f"{who} chunk must be an int >= 1, got {self.chunk!r}")
+        if (
+            isinstance(self.step_cap, bool)
+            or not isinstance(self.step_cap, (int, float))
+            or not 0.0 < self.step_cap <= 1.0
+        ):
+            errs.append(f"{who} step_cap must be a number in (0, 1], got {self.step_cap!r}")
         return errs
 
     def normalize(self) -> None:
@@ -1334,6 +1345,7 @@ class ControlPointSmoother(Stage):
             "ortho": self.ortho,
             "ortho_weight": self.ortho_weight,
             "smooth_weight": self.smooth_weight,
+            "alpha_max": self.step_cap,
             "directional": s.directional,
         }
         ctrl_target = s.iso if target is None else target

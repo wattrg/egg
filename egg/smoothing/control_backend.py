@@ -44,6 +44,7 @@ class _RunControlKwargs(TypedDict):
     pcg_rtol: float
     pcg_forcing: bool
     model_db: bool
+    alpha_max: float
 
 
 def _band_axis(B: np.ndarray, k_supp: int) -> tuple[np.ndarray, np.ndarray]:
@@ -674,6 +675,7 @@ def run_control_topo(
     pcg_rtol: float = 1e-10,
     pcg_forcing: bool = True,
     model_db: bool = True,
+    alpha_max: float = 1.0,
     phase: str = "barrier",
     session=None,
     directional=None,
@@ -770,6 +772,7 @@ def run_control_topo(
         "pcg_rtol": pcg_rtol,
         "pcg_forcing": pcg_forcing,
         "model_db": model_db,
+        "alpha_max": alpha_max,
     }
 
     # q recovery from the device C is exact (C stays in range(R)); the

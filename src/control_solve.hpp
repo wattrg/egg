@@ -356,6 +356,11 @@ struct ControlOptions {
     /// fine-node motion and the per-frame b re-extension injects energy —
     /// the sliding-frame ratchet. Applies to the in-session frame loop only.
     bool model_db = true;
+    /// Fixed cap on every GN step: the line search starts at alpha_max
+    /// instead of 1 (then backtracks as usual). < 1 under-relaxes each
+    /// update — slower, but each step moves the net (and the sliding wall
+    /// controls) less. Clamped to [alpha_min, 1].
+    real alpha_max = 1.0_r;
 };
 
 struct ControlReport {
@@ -570,6 +575,7 @@ template <int D> class ControlSessionT
         ControlReport rep;
         const auto nfd = static_cast<std::size_t>(meta_.n_free) * static_cast<std::size_t>(D);
         real lam = opts.lm0;
+        const real alpha_start = sycl::clamp(opts.alpha_max, opts.alpha_min, 1.0_r);
         std::array<real, 8> s {};
 
         // The net owns X from here: evaluate the resident C (+ b) so the
@@ -649,7 +655,7 @@ template <int D> class ControlSessionT
                                        corr_.data());
 
                 // α-ladder, two trials per fused reduction (fas.hpp pattern).
-                alpha = 1.0_r;
+                alpha = alpha_start;
                 while (alpha >= opts.alpha_min) {
                     detail::reduce_linesearch_pair<D>(q_,
                                                       es_,
@@ -698,7 +704,7 @@ template <int D> class ControlSessionT
             rep.mindets.push_back(md0);
             rep.alphas.push_back(alpha);
             rep.iters += 1;
-            if (alpha == 1.0_r) { lam /= 3.0_r; }
+            if (alpha == alpha_start) { lam /= 3.0_r; }
         }
         q_.wait();
         return rep;
@@ -1365,6 +1371,7 @@ template <int D> class ControlSessionT
         const std::size_t F = hostc_.free_idx.size();
         const std::size_t nfd = F * static_cast<std::size_t>(D);
         real lam = opts.lm0;
+        const real alpha_start = sycl::clamp(opts.alpha_max, opts.alpha_min, 1.0_r);
         real gmax0 = 0.0_r;
         std::array<real, 8> s {};
         constexpr std::size_t kT = D - 1;
@@ -1497,7 +1504,7 @@ template <int D> class ControlSessionT
                     return e;
                 };
 
-                alpha = 1.0_r;
+                alpha = alpha_start;
                 while (alpha >= opts.alpha_min) {
                     detail::reduce_linesearch_pair<D>(q_,
                                                       es_,
@@ -1543,7 +1550,7 @@ template <int D> class ControlSessionT
             rep.mindets.push_back(md_new);
             rep.alphas.push_back(alpha);
             rep.iters += 1;
-            if (alpha == 1.0_r) { lam /= 3.0_r; }
+            if (alpha == alpha_start) { lam /= 3.0_r; }
         }
         // Final consistency pass so the reported state is exactly on the
         // frame (reprojected controls, fresh b).
@@ -2241,6 +2248,7 @@ template <int D> class ControlTopoSessionT
         ControlReport rep;
         const std::size_t nsd = n_stack_ * static_cast<std::size_t>(D);
         real lam = opts.lm0;
+        const real alpha_start = sycl::clamp(opts.alpha_max, opts.alpha_min, 1.0_r);
         real gmax0 = 0.0_r;
         std::array<real, 8> s {};
         model_db_ = opts.model_db && has_slide_;
@@ -2401,7 +2409,7 @@ template <int D> class ControlTopoSessionT
                     return e;
                 };
 
-                alpha = 1.0_r;
+                alpha = alpha_start;
                 while (alpha >= opts.alpha_min) {
                     detail::reduce_linesearch_pair<D>(q_,
                                                       es_,
@@ -2444,7 +2452,7 @@ template <int D> class ControlTopoSessionT
             rep.mindets.push_back(md0);
             rep.alphas.push_back(alpha);
             rep.iters += 1;
-            if (alpha == 1.0_r) { lam /= 3.0_r; }
+            if (alpha == alpha_start) { lam /= 3.0_r; }
         }
         if (has_slide_) {
             // Closing frame so the reported state ends exactly on the CAD
